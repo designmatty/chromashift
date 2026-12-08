@@ -10,9 +10,9 @@ declares `^5.0.0`. A nested override keeps `app-builder-lib` on its own
 options (`agent`, `timeout.request`) to the downloader and reads
 `error.response.statusCode`. `@electron/get` 5 uses Fetch, so forcing it on
 Builder would break Builder's proxy, timeout, and HTTP retry behavior. Builder's
-3.1.0 copy keeps the older `got` download chain, including `http-cache-semantics`
-(GHSA-ch52-4w7c-c8xp), on the development-only packaging path. Remove the nested
-override once Builder depends on `@electron/get` 5.
+3.1.0 copy keeps the older `got` download chain on the development-only
+packaging path. Remove the nested override once Builder depends on
+`@electron/get` 5.
 
 A second override sets `tar` to the range `^8.1.5` for Electron Builder and
 `node-gyp`, which still declare `tar` ^7. The lockfile records 8.1.5. Every 7.x
@@ -32,11 +32,14 @@ With npm 11.6.2, a new or changed override applied only to a fresh resolution,
 with no `package-lock.json` and no `node_modules`. Against an existing lockfile
 or install tree, npm kept the previous resolution. After editing `overrides`:
 
-1. Rename `node_modules` (and any workspace `node_modules`) aside. Don't delete
-   it recursively, because its workspace entries are junctions.
+1. Rename `node_modules` (and any workspace `node_modules`) aside, for example to
+   `node_modules.old`. Don't delete it recursively, because its workspace
+   entries are junctions.
 2. Delete `package-lock.json` and run `npm install --package-lock-only`.
-3. Run `npm ci`, then remove the renamed folder with `rmdir /s /q`, which doesn't
-   follow junctions.
+3. Run `npm ci`, then remove each renamed folder from Command Prompt with
+   `rmdir /s /q node_modules.old`, which doesn't follow junctions. In PowerShell,
+   run it as `cmd /c rmdir /s /q node_modules.old`; PowerShell's own `rmdir` is
+   `Remove-Item`, which doesn't accept these switches.
 
 Confirm the pinned versions from the lockfile's `packages` entries, such as
 `node_modules/tar`, `node_modules/@electron/get`, and
