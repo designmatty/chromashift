@@ -10,6 +10,36 @@ const credentialPatterns = [
   ['Azure storage account key', /AccountKey=[A-Za-z0-9+/]{40,}={0,2}/i]
 ]
 
+// npm records a Subresource Integrity digest for every package in its lockfiles.
+// Base64 digests can contain credential-shaped substrings by chance, so only
+// validated digests in a lockfile's `integrity` field are removed before scanning.
+const lockfileNames = new Set(['package-lock.json', 'npm-shrinkwrap.json'])
+const integrityDigestBytes = new Map([
+  ['sha1', 20],
+  ['sha256', 32],
+  ['sha384', 48],
+  ['sha512', 64]
+])
+const integrityField = /"integrity"(\s*:\s*)"([a-z0-9]+)-([A-Za-z0-9+/=]+)"/g
+
+function isLockfile(path) {
+  const normalized = path.replaceAll('\\', '/')
+  return lockfileNames.has(normalized.slice(normalized.lastIndexOf('/') + 1))
+}
+
+function isStrictIntegrityDigest(algorithm, digest) {
+  const bytes = integrityDigestBytes.get(algorithm)
+  if (bytes === undefined) return false
+  const decoded = globalThis.Buffer.from(digest, 'base64')
+  return decoded.length === bytes && decoded.toString('base64') === digest
+}
+
+function withoutLockfileIntegrity(text) {
+  return text.replace(integrityField, (field, separator, algorithm, digest) =>
+    isStrictIntegrityDigest(algorithm, digest) ? `"integrity"${separator}""` : field
+  )
+}
+
 function parseArguments(arguments_) {
   let repository = globalThis.process.cwd()
   for (let index = 0; index < arguments_.length; index += 1) {
@@ -129,10 +159,15 @@ export function auditRepository(repository) {
   for (const { objectId, content } of readableBlobs(repository, [...pathsByObject.keys()])) {
     scannedBlobs += 1
     const text = content.toString('utf8')
-    for (const [kind, pattern] of credentialPatterns) {
-      if (!pattern.test(text)) continue
-      for (const path of pathsByObject.get(objectId) ?? []) {
-        findings.push({ kind, objectId, path })
+    let lockfileText
+    for (const path of pathsByObject.get(objectId) ?? []) {
+      let scannedText = text
+      if (isLockfile(path)) {
+        lockfileText ??= withoutLockfileIntegrity(text)
+        scannedText = lockfileText
+      }
+      for (const [kind, pattern] of credentialPatterns) {
+        if (pattern.test(scannedText)) findings.push({ kind, objectId, path })
       }
     }
   }

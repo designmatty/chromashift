@@ -162,3 +162,92 @@ for (const [article, keyType] of [
     assert.match(result.stderr, /backup\.pem/)
   })
 }
+
+// Split so that this file never contains a credential-shaped string itself.
+const googleKeyShape = 'AIza' + 'SyA1234567890abcdefghijklmnopqrstuv'
+// The published npm digest of @cloudflare/workerd-linux-arm64@1.20261207.1.
+const workerdDigest =
+  'sha512-Eu69QZ6Ul9Y2dLcNssadWDyQsQfYjmlRFD2F' +
+  'AIza' +
+  'ozyF6xGJJK2sRAWW9xUStnfRn48YswK04G5heCx3a4BKCA=='
+
+function lockfile(packages) {
+  return `${JSON.stringify({ name: 'example', lockfileVersion: 3, packages }, undefined, 2)}\n`
+}
+
+const workerdEntry = {
+  'node_modules/@cloudflare/workerd-linux-arm64': {
+    version: '1.20261207.1',
+    resolved:
+      'https://registry.npmjs.org/@cloudflare/workerd-linux-arm64/-/workerd-linux-arm64-1.20261207.1.tgz',
+    integrity: workerdDigest
+  }
+}
+
+for (const name of ['package-lock.json', 'npm-shrinkwrap.json']) {
+  test(`ignores a valid npm integrity digest in ${name}`, async () => {
+    const directory = await repository()
+    await commit(directory, name, lockfile(workerdEntry), 'Add lockfile')
+
+    const result = audit(directory)
+
+    assert.equal(result.status, 0, result.stderr)
+  })
+}
+
+for (const [location, entry] of [
+  [
+    'a resolved URL',
+    {
+      'node_modules/example': { resolved: `https://example.com/example.tgz?key=${googleKeyShape}` }
+    }
+  ],
+  ['a lifecycle script', { 'node_modules/example': { scripts: { postinstall: googleKeyShape } } }]
+]) {
+  test(`still reports a credential in ${location} beside a valid lockfile digest`, async () => {
+    const directory = await repository()
+    await commit(
+      directory,
+      'package-lock.json',
+      lockfile({ ...workerdEntry, ...entry }),
+      'Add lockfile'
+    )
+
+    const result = audit(directory)
+
+    assert.notEqual(result.status, 0)
+    assert.match(result.stderr, /Google API key: package-lock\.json/)
+  })
+}
+
+test('still reports a credential-shaped integrity field outside a lockfile', async () => {
+  const directory = await repository()
+  await commit(directory, 'package.json', lockfile(workerdEntry), 'Add manifest')
+
+  const result = audit(directory)
+
+  assert.notEqual(result.status, 0)
+  assert.match(result.stderr, /Google API key: package\.json/)
+})
+
+for (const [description, integrity] of [
+  ['a digest of the wrong length', `sha512-${googleKeyShape}`],
+  ['a digest under the wrong algorithm', workerdDigest.replace('sha512-', 'sha256-')],
+  ['an unknown algorithm', workerdDigest.replace('sha512-', 'md5-')],
+  ['non-canonical padding', `${workerdDigest}=`]
+]) {
+  test(`still scans a lockfile integrity field with ${description}`, async () => {
+    const directory = await repository()
+    await commit(
+      directory,
+      'package-lock.json',
+      lockfile({ 'node_modules/example': { integrity } }),
+      'Add lockfile'
+    )
+
+    const result = audit(directory)
+
+    assert.notEqual(result.status, 0)
+    assert.match(result.stderr, /Google API key: package-lock\.json/)
+  })
+}
