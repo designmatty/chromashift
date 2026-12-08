@@ -52,18 +52,38 @@ function selectInstaller(release: JsonObject): Installer | undefined {
   return { ...installer, version: releaseVersion(release.tag_name, installer.filename) }
 }
 
-/** Newest non-draft release, prereleases included, that ships an x64 installer. */
+/**
+ * A preview is marked prerelease on GitHub or carries a `-` pre-release suffix,
+ * matching `scripts/generate-update-feed.mjs`. An installer whose version is
+ * unknown cannot be shown to be stable, so it counts as a preview.
+ */
+function isPreview(release: JsonObject, installer: Installer): boolean {
+  return (
+    release.prerelease === true ||
+    installer.version === undefined ||
+    installer.version.includes('-')
+  )
+}
+
+/**
+ * Newest non-draft stable release that ships an x64 installer. Until one
+ * exists, the newest non-draft preview that ships one. Newest means latest
+ * publish time.
+ */
 export function selectLatestInstaller(releases: unknown): Installer | undefined {
   if (!Array.isArray(releases)) return undefined
   const ordered = releases
     .filter(isObject)
     .filter((release) => release.draft !== true)
     .sort((left, right) => releaseTime(right) - releaseTime(left))
+  let newestPreview: Installer | undefined
   for (const release of ordered) {
     const installer = selectInstaller(release)
-    if (installer !== undefined) return installer
+    if (installer === undefined) continue
+    if (!isPreview(release, installer)) return installer
+    newestPreview ??= installer
   }
-  return undefined
+  return newestPreview
 }
 
 /** Text for the line under the closing download button, when the version is known. */
