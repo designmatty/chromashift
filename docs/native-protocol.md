@@ -165,6 +165,16 @@ use the same application fields. An unavailable class is omitted; older helpers
 without this field still parse in TypeScript. Matching and shell-window filtering
 are not performed in the native helper.
 
+The helper omits null fields when it serializes. TypeScript reads an omitted
+nullable field as `null`: the application `executable`, `path` and
+`monitorDeviceName`, and the display `manufacturer`, `productCode` and
+`serialNumber`. When the helper can't open a process, such as an elevated game
+or Task Manager, the application arrives without `path`, and without
+`executable` if the process name is unavailable too. An executable name still
+matches by filename. Without one, the window matches no application profile, so
+Default or a manual override applies. `applications.list` skips windows without
+a readable path.
+
 `displayTopologyChanged` originates from the Windows display-settings event and
 is only a refresh signal. Electron debounces it with screen and power events;
 the helper does not write display state until the explicit topology refresh has

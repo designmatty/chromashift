@@ -120,12 +120,18 @@ export const heartbeatResultSchema = z.object({
   receivedAtUtc: z.string().min(1)
 })
 
+// The helper omits null fields when it serializes (`NativeJson`), so a field
+// that C# declares nullable may be absent. Read absence as null; the parsed
+// type stays `string | null`.
+const omittedNullableString = () => z.string().nullable().default(null)
+
 export const foregroundApplicationSchema = z.object({
   pid: z.number().int().positive(),
-  executable: z.string().nullable(),
-  path: z.string().nullable(),
+  // Null when the helper can't open the process, such as an elevated game.
+  executable: omittedNullableString(),
+  path: omittedNullableString(),
   title: z.string(),
-  monitorDeviceName: z.string().nullable(),
+  monitorDeviceName: omittedNullableString(),
   windowClass: z.string().nullable().optional()
 })
 
@@ -159,9 +165,10 @@ export const displaySchema = z.object({
   name: z.string().min(1),
   windowsDisplayName: z.string().min(1),
   monitorDevicePath: z.string().min(1),
-  manufacturer: z.string().nullable(),
-  productCode: z.string().nullable(),
-  serialNumber: z.string().nullable(),
+  manufacturer: omittedNullableString(),
+  productCode: omittedNullableString(),
+  // Null when the EDID has no serial number.
+  serialNumber: omittedNullableString(),
   adapter: displayAdapterSchema,
   connection: z.string().min(1),
   primary: z.boolean(),
