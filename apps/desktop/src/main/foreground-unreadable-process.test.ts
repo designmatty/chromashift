@@ -65,7 +65,7 @@ const event = (applicationJson: string): NativeEvent => ({
   data: JSON.parse(`{"application":${applicationJson}}`)
 })
 const gameA = event(
-  '{"pid":42,"executable":"GameA.exe","path":"C:\\\\Games\\\\GameA.exe","title":"GameA"}'
+  '{"pid":42,"executable":"GameA.exe","path":"C:\\\\Games\\\\GameA.exe","title":"GameA","monitorDeviceName":"\\\\\\\\.\\\\DISPLAY1"}'
 )
 const rejected = (logger: RecordingLogger): StructuredLogEvent[] =>
   logger.events.filter((entry) => entry.eventName === 'ForegroundApplicationEventRejected')

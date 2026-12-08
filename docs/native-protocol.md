@@ -171,9 +171,13 @@ nullable field as `null`: the application `executable`, `path` and
 `serialNumber`. When the helper can't open a process, such as an elevated game
 or Task Manager, the application arrives without `path`, and without
 `executable` if the process name is unavailable too. An executable name still
-matches by filename. Without one, the window matches no application profile, so
-Default or a manual override applies. `applications.list` skips windows without
-a readable path.
+matches by filename, including for an assignment saved with a full path. This
+keeps a profile working for its game when only the path is unreadable. The cost
+is that a different program with the same filename and an unreadable path also
+matches. Without an executable name, the window matches no application profile,
+so Default or a manual override applies. `applications.list` skips windows
+without a readable path. With no foreground window, `foreground.current` returns
+`{}`, which TypeScript reads as `application: null`.
 
 `displayTopologyChanged` originates from the Windows display-settings event and
 is only a refresh signal. Electron debounces it with screen and power events;

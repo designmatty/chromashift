@@ -73,6 +73,14 @@ describe('native protocol', () => {
       })
     })
 
+    it('parses a current snapshot with no foreground window, written as an empty result', () => {
+      expect(foregroundCurrentResultSchema.parse(JSON.parse('{}'))).toEqual({ application: null })
+    })
+
+    it('still requires the application on the change event', () => {
+      expect(() => foregroundApplicationChangedDataSchema.parse({})).toThrow()
+    })
+
     it('keeps the other entries of the running-application list', () => {
       const { applications } = foregroundApplicationsResultSchema.parse(
         JSON.parse(`{"applications":[${readable},${unreadable}]}`)

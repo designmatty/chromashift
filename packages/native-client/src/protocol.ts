@@ -136,7 +136,8 @@ export const foregroundApplicationSchema = z.object({
 })
 
 export const foregroundCurrentResultSchema = z.object({
-  application: foregroundApplicationSchema.nullable()
+  // With no foreground window the helper's null is omitted and the result is `{}`.
+  application: foregroundApplicationSchema.nullable().default(null)
 })
 
 export const foregroundApplicationsResultSchema = z.object({
