@@ -188,28 +188,69 @@ capturable. The Windows ramp on the same display reads as the identity ramp.
 
 ### AMD display mapping (#124)
 
-Each ADLX operation reads every ADLX display's name and EDID text, then maps the
-Windows display to exactly one of them before it reads or writes any color value.
+Each ADLX operation reads every ADLX display's name and EDID text, and the
+current Windows display list, then maps the Windows display to exactly one ADLX
+display before it obtains the ADLX custom color interface.
 
-1. If the Windows EDID serial is usable, the one ADLX display whose EDID text
-   contains it as a whole token is selected. Usable follows the physical-identity
-   rule: at least four characters, not all zeros, and not a placeholder such as
-   `0` or `Unknown`. The serial may be the EDID serial descriptor text or the
-   decimal form of the numeric EDID serial.
-2. Otherwise the monitor name selects, as before: equal to, or contained in, the
-   Windows name.
+1. **Serial pass.** Usable serials follow the physical-identity rule: at least
+   four characters, not all zeros, and not a placeholder such as `0` or
+   `Unknown`. The serial may be the EDID serial descriptor text or the decimal
+   form of the numeric EDID serial. If the Windows EDID serial is usable, the
+   ADLX displays whose EDID text contains it as a whole token are counted.
+   - Exactly one such display, and no ADLX display with an unreadable EDID:
+     that display is selected.
+   - Two or more, or one plus an unreadable EDID: `AMD_DISPLAY_AMBIGUOUS`.
+     The name is not consulted.
+   - None, even with unreadable EDIDs: the name pass decides.
+2. **Name pass.** The ADLX name must equal, or be contained in, the Windows
+   name.
+   - Two or more such displays, or one plus an ADLX display with an unreadable
+     name: `AMD_DISPLAY_AMBIGUOUS`.
+   - None: `AMD_DISPLAY_NOT_FOUND`, even when some names are unreadable.
+   - One: selected only if the Windows list was read and no other display in it
+     could own the same ADLX display. Another display could own it if it is a
+     different physical display, AMD-driven or of unknown vendor, and either its
+     Windows name also matches the ADLX name, or its usable serial occurs as a
+     token in that ADLX display's EDID text. Another endpoint of the same
+     physical display, by stable physical ID, does not count. If any other
+     display could own it, or the Windows list could not be read, the pass
+     fails with `AMD_DISPLAY_AMBIGUOUS`.
 
-More than one possible match fails closed with `AMD_DISPLAY_AMBIGUOUS`, and an
-ADLX display whose name or EDID cannot be read counts as a possible match. Before
-#124 the first name or serial match was used, so two AMD displays of the same
-model could share one display's ADLX controls.
+An unreadable field never confirms a match. It only blocks a confirmed match in
+its own pass. Windows and ADLX are enumerated separately, so ADLX can briefly
+omit one of two same-model displays during a hotplug or driver transition. A
+name match alone could then select the other display. Before #124 the first name
+or serial match was used, so two AMD displays of the same model could share one
+display's ADLX controls.
 
 ADLX documents `IADLXDisplay::EDID` only as a zero-terminated buffer, and no
 hardware record shows its text. If it does not carry the serial as text, the
-serial never matches, and two AMD displays with the same name both fail closed:
-their ADLX controls report unsupported, while gamma keeps using the Windows ramp
-of each GDI source. The whole-token match keeps a numeric serial from matching
-by chance inside hex-encoded EDID bytes. Same-model AMD multi-display behavior is
+serial never matches, and two AMD displays with the same name both fail closed.
+The whole-token match keeps a numeric serial from matching by chance inside
+hex-encoded EDID bytes.
+
+When the lookup fails, the ADLX controls report unsupported with the failure as
+their reason. Gamma remains a Windows-ramp capability in SDR, because the ramp
+is addressed by GDI source. Gamma applies when the display's baseline holds only
+the Windows ramp, because the baseline was captured while the lookup failed. If
+the baseline already holds ADLX values, every profile write restores the
+baseline first. That restore fails with `BASELINE_RESTORE_FAILED` and blocks
+profile writes, gamma included, until the lookup succeeds.
+
+The helper logs `AmdDisplaySelected`, or `AmdDisplaySelectionFailed` as a
+warning, for a display's first lookup and whenever its inputs or outcome change.
+The entry gives:
+
+- the pass that decided, the ADLX display count, and the number of other AMD
+  displays in Windows;
+- each ADLX display's name and whether it matches;
+- each EDID's form (`unreadable`, `empty`, `hex` or `text`) and length;
+- whether the Windows serial occurs in each EDID as a whole token, next to a
+  letter or digit, or not at all, and the class of the character on each side
+  of its first occurrence (letter, digit, whitespace, control, punctuation or
+  edge).
+
+It logs no EDID content and no serial. Same-model AMD multi-display behavior is
 hardware-unverified.
 
 ### AMD hardware record (#119)

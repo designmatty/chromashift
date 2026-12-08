@@ -144,12 +144,21 @@ The TypeScript and native test suites cover these contracts:
   ramp read-back mismatches retain ownership and succeed on retry for single and
   restore-all routes. The production lifecycle loop is exercised through EOF,
   parent exit and watchdog expiry with fake providers and an HDR display,
-  including a baseline captured and applied under HDR. #124 adds ADLX display
-  selection (serial, then a unique name, with unusable serials, shared serials,
-  same-name displays, unreadable fields and no match), and an ADLX lookup that
-  fails after capture reporting `BASELINE_RESTORE_FAILED` for restore and apply
-  with no ADLX write, or at capture leaving ADLX unwritable while Windows ramp
-  gamma still applies.
+  including a baseline captured and applied under HDR.
+- #124 ADLX display selection:
+  - The serial pass, then a unique name. Covered: unusable serials, a shared
+    serial with one distinguishing name, same-name displays, unreadable fields
+    and no match.
+  - The name pass refused when another physical display in Windows shares the
+    name or claims the candidate by serial, or when the Windows list is
+    unreadable. Another endpoint of the same physical display does not block.
+  - A synthetic ADLX vtable drives the production provider. A partial ADLX
+    snapshot cannot restore another panel: the restore fails with
+    `BASELINE_RESTORE_FAILED`, no custom color is obtained, and the baseline is
+    kept. Every acquired interface is released.
+  - An ADLX lookup that fails after capture reports `BASELINE_RESTORE_FAILED`
+    for restore and apply with no ADLX write. One that fails at capture leaves
+    ADLX unwritable while Windows ramp gamma still applies.
 
 `fixtures/gamma-envelope.json` is shared by the core, native-client, website,
 and C# tests. It covers both sides of the brightness boundaries 6/7, 29/30,

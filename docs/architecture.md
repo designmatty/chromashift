@@ -30,11 +30,16 @@ display, brightness/contrast/gamma resolve to the Windows ramp provider while
 saturation/hue resolve to NVIDIA. On AMD displays, brightness, contrast,
 saturation, hue, and color temperature resolve to ADLX custom color, and gamma
 resolves to the Windows ramp. Each ADLX operation maps the Windows display to
-exactly one ADLX display, by a usable EDID serial and then by monitor name, before
-it reads or writes any color value. When more than one ADLX display could match,
-it fails with `AMD_DISPLAY_AMBIGUOUS` (#124): the ADLX controls report
-unsupported, and a restore of captured ADLX values is a restore failure. The
-Windows ramp is addressed by GDI source and is unaffected.
+exactly one ADLX display before it obtains ADLX custom color. A usable EDID serial
+decides first. Otherwise a unique monitor name decides, provided no other
+physical display in the current Windows list could own that ADLX display. When
+the mapping is not certain, the operation fails with `AMD_DISPLAY_AMBIGUOUS`
+(#124), and the ADLX controls report unsupported. SDR gamma is addressed by GDI
+source and stays available. It applies when the baseline holds only the Windows
+ramp. If the baseline already holds ADLX values, every profile write restores
+them first, so the ambiguity fails that restore with `BASELINE_RESTORE_FAILED`.
+That blocks profile writes, gamma included. See the AMD display mapping section
+of `display-research.md`.
 
 Provider handles are reacquired for operations rather than persisted across
 topology changes. Every write is validated and read back. The baseline manager

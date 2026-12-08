@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using ChromaShift.DisplayService.Core;
+using ChromaShift.DisplayService.Ipc;
 
 namespace ChromaShift.DisplayService.Providers.Amd;
 
@@ -27,9 +28,16 @@ internal sealed class AmdAdlxProvider : IAmdColorProvider, IDisposable
     private ulong? _fullVersion;
     private string? _initializationError;
     private bool _initialized;
+    private readonly Func<IReadOnlyList<DisplayDescriptor>> _windowsDisplays;
+    private readonly Dictionary<string, string> _loggedSelections = new(StringComparer.Ordinal);
 
-    internal AmdAdlxProvider()
+    /// <param name="windowsDisplays">
+    /// The current Windows enumeration, read fresh at every ADLX lookup so a name
+    /// match can be checked against the other displays ADLX might also list.
+    /// </param>
+    internal AmdAdlxProvider(Func<IReadOnlyList<DisplayDescriptor>> windowsDisplays)
     {
+        _windowsDisplays = windowsDisplays;
         try
         {
             _library = NativeLibrary.Load(LibraryName);
@@ -46,6 +54,17 @@ internal sealed class AmdAdlxProvider : IAmdColorProvider, IDisposable
             _initializationError = exception.Message;
             DisposeNative();
         }
+    }
+
+    /// <summary>
+    /// Test seam: binds an existing IADLXDisplayServices interface without loading
+    /// the ADLX runtime, so tests can drive the lookup through a synthetic vtable.
+    /// </summary>
+    internal AmdAdlxProvider(IntPtr displayServices, Func<IReadOnlyList<DisplayDescriptor>> windowsDisplays)
+    {
+        _windowsDisplays = windowsDisplays;
+        _displayServices = displayServices;
+        _initialized = true;
     }
 
     internal AmdAdlxDiagnostics GetDiagnostics()
@@ -165,9 +184,10 @@ internal sealed class AmdAdlxProvider : IAmdColorProvider, IDisposable
     /// <summary>
     /// Runs <paramref name="action"/> on the custom color interface of the one
     /// ADLX display that maps to <paramref name="display"/>. Every ADLX display's
-    /// name and EDID are read first, and <see cref="AmdDisplaySelector"/> picks
-    /// one or throws AMD_DISPLAY_AMBIGUOUS or AMD_DISPLAY_NOT_FOUND, so no color
-    /// state is read or written until exactly one display matches (#124).
+    /// name and EDID, and the current Windows list, are read first, and
+    /// <see cref="AmdDisplaySelector"/> picks one or fails with
+    /// AMD_DISPLAY_AMBIGUOUS or AMD_DISPLAY_NOT_FOUND, so no color state is read
+    /// or written until exactly one display matches (#124).
     /// </summary>
     private T WithDisplay<T>(DisplayDescriptor display, Func<IntPtr, T> action)
     {
@@ -185,7 +205,11 @@ internal sealed class AmdAdlxProvider : IAmdColorProvider, IDisposable
                 identities.Add(new AdlxDisplayIdentity(TryGetString(nativeDisplay, 6), TryGetString(nativeDisplay, 7)));
             }
 
-            var selected = nativeDisplays[AmdDisplaySelector.Select(display.Name, display.SerialNumber, identities)];
+            var otherDisplays = OtherWindowsDisplays(display);
+            var selection = AmdDisplaySelector.Evaluate(display.Name, display.SerialNumber, identities, otherDisplays);
+            LogSelection(display, identities, otherDisplays, selection);
+            if (selection.Index is not { } selectedIndex) throw selection.Failure!;
+            var selected = nativeDisplays[selectedIndex];
             var customResult = GetMethod<GetDisplayInterface>(_displayServices, 16)(_displayServices, selected, out var customColor);
             if (!Succeeded(customResult)) customColor = IntPtr.Zero;
             try
@@ -202,6 +226,47 @@ internal sealed class AmdAdlxProvider : IAmdColorProvider, IDisposable
             foreach (var nativeDisplay in nativeDisplays) Release(nativeDisplay);
             Release(list);
         }
+    }
+
+    /// <summary>
+    /// The other displays in the current Windows enumeration that ADLX may also
+    /// list: AMD-driven or of unknown vendor, and a different physical display
+    /// by stable physical ID. Null when the enumeration fails, so the name pass
+    /// fails closed.
+    /// </summary>
+    private IReadOnlyList<WindowsDisplayIdentity>? OtherWindowsDisplays(DisplayDescriptor display)
+    {
+        try
+        {
+            return _windowsDisplays()
+                .Where(other => other.Adapter.Vendor is "amd" or "unknown"
+                    && !string.Equals(other.Id, display.Id, StringComparison.Ordinal)
+                    && !string.Equals(other.PhysicalId, display.PhysicalId, StringComparison.Ordinal))
+                .Select(other => new WindowsDisplayIdentity(other.Name, other.SerialNumber))
+                .ToArray();
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Logs a display's first lookup, and again whenever its inputs or outcome
+    /// change, so the selection pass can be read from main.jsonl. Electron
+    /// re-reads capabilities before every write, so repeats are not logged.
+    /// </summary>
+    private void LogSelection(
+        DisplayDescriptor display,
+        IReadOnlyList<AdlxDisplayIdentity> identities,
+        IReadOnlyList<WindowsDisplayIdentity>? otherDisplays,
+        AmdDisplaySelection selection)
+    {
+        var entry = AmdDisplaySelectionLog.Create(display, identities, otherDisplays, selection);
+        var signature = entry.ToJsonString();
+        if (_loggedSelections.TryGetValue(display.Id, out var previous) && previous == signature) return;
+        _loggedSelections[display.Id] = signature;
+        NativeLog.Write(entry);
     }
 
     private uint GetDisplayCount()

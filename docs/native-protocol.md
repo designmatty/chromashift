@@ -204,13 +204,18 @@ Native failures are returned as errors and logged to stderr; they do not crash
 Electron. Unsupported controls are explicit capability results and never silent
 no-ops.
 
-`AMD_DISPLAY_AMBIGUOUS` (#124) means more than one ADLX display could be the
-requested display, so the helper refuses every ADLX read and write for it. It is
-handled like `AMD_DISPLAY_NOT_FOUND`: the ADLX controls report unsupported with
-the message as their reason, and a restore that needs ADLX reports
-`BASELINE_RESTORE_FAILED`. The code was added within protocol version 2. Error
-codes are open strings; the client treats a code it does not know as a generic
-operation failure.
+`AMD_DISPLAY_AMBIGUOUS` (#124) means the AMD provider cannot map the requested
+display to exactly one ADLX display. More than one ADLX display could match, or
+another physical display in the current Windows list could own the only name
+match. The provider then refuses ADLX color access for that display: it never
+obtains the custom color interface. It is handled like `AMD_DISPLAY_NOT_FOUND`.
+The ADLX controls report unsupported with the message as their reason, and a
+restore that needs ADLX reports `BASELINE_RESTORE_FAILED`.
+
+The code was added within protocol version 2. Error codes are open strings. The
+native client passes any code through as a string on `NativeServiceError`.
+Electron's product IPC maps a native code it does not recognize to a generic
+`OPERATION_FAILED` result.
 
 ## TypeScript client surface
 
