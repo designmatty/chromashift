@@ -162,51 +162,46 @@ internal sealed class AmdAdlxProvider : IAmdColorProvider, IDisposable
         }
     }
 
+    /// <summary>
+    /// Runs <paramref name="action"/> on the custom color interface of the one
+    /// ADLX display that maps to <paramref name="display"/>. Every ADLX display's
+    /// name and EDID are read first, and <see cref="AmdDisplaySelector"/> picks
+    /// one or throws AMD_DISPLAY_AMBIGUOUS or AMD_DISPLAY_NOT_FOUND, so no color
+    /// state is read or written until exactly one display matches (#124).
+    /// </summary>
     private T WithDisplay<T>(DisplayDescriptor display, Func<IntPtr, T> action)
     {
         if (!_initialized) throw new DisplayOperationException("AMD_NOT_AVAILABLE", _initializationError ?? "ADLX is not initialized.");
         Check(GetMethod<GetInterface>(_displayServices, 4)(_displayServices, out var list), "IADLXDisplayServices.GetDisplays");
+        var nativeDisplays = new List<IntPtr>();
         try
         {
             var size = GetMethod<GetSize>(list, 3)(list);
+            var identities = new List<AdlxDisplayIdentity>();
             for (uint index = 0; index < size; index++)
             {
                 Check(GetMethod<ListAt>(list, 11)(list, index, out var nativeDisplay), "IADLXDisplayList.At");
-                try
-                {
-                    if (!Matches(display, nativeDisplay)) continue;
-                    var customResult = GetMethod<GetDisplayInterface>(_displayServices, 16)(_displayServices, nativeDisplay, out var customColor);
-                    if (!Succeeded(customResult)) customColor = IntPtr.Zero;
-                    try
-                    {
-                        return action(customColor);
-                    }
-                    finally
-                    {
-                        Release(customColor);
-                    }
-                }
-                finally
-                {
-                    Release(nativeDisplay);
-                }
+                nativeDisplays.Add(nativeDisplay);
+                identities.Add(new AdlxDisplayIdentity(TryGetString(nativeDisplay, 6), TryGetString(nativeDisplay, 7)));
+            }
+
+            var selected = nativeDisplays[AmdDisplaySelector.Select(display.Name, display.SerialNumber, identities)];
+            var customResult = GetMethod<GetDisplayInterface>(_displayServices, 16)(_displayServices, selected, out var customColor);
+            if (!Succeeded(customResult)) customColor = IntPtr.Zero;
+            try
+            {
+                return action(customColor);
+            }
+            finally
+            {
+                Release(customColor);
             }
         }
         finally
         {
+            foreach (var nativeDisplay in nativeDisplays) Release(nativeDisplay);
             Release(list);
         }
-
-        throw new DisplayOperationException("AMD_DISPLAY_NOT_FOUND", $"ADLX could not map {display.Name} to an AMD display interface.");
-    }
-
-    private static bool Matches(DisplayDescriptor display, IntPtr nativeDisplay)
-    {
-        var name = TryGetString(nativeDisplay, 6);
-        var edid = TryGetString(nativeDisplay, 7);
-        return string.Equals(name, display.Name, StringComparison.OrdinalIgnoreCase)
-            || (!string.IsNullOrWhiteSpace(name) && display.Name.Contains(name, StringComparison.OrdinalIgnoreCase))
-            || (!string.IsNullOrWhiteSpace(display.SerialNumber) && edid.Contains(display.SerialNumber, StringComparison.OrdinalIgnoreCase));
     }
 
     private uint GetDisplayCount()
@@ -293,7 +288,8 @@ internal sealed class AmdAdlxProvider : IAmdColorProvider, IDisposable
         return Marshal.PtrToStringUTF8(pointer) ?? string.Empty;
     }
 
-    private static string TryGetString(IntPtr instance, int slot)
+    /// <summary>Null when the read fails, so the selector treats the value as unknown.</summary>
+    private static string? TryGetString(IntPtr instance, int slot)
     {
         try
         {
@@ -301,7 +297,7 @@ internal sealed class AmdAdlxProvider : IAmdColorProvider, IDisposable
         }
         catch
         {
-            return string.Empty;
+            return null;
         }
     }
 

@@ -144,7 +144,12 @@ The TypeScript and native test suites cover these contracts:
   ramp read-back mismatches retain ownership and succeed on retry for single and
   restore-all routes. The production lifecycle loop is exercised through EOF,
   parent exit and watchdog expiry with fake providers and an HDR display,
-  including a baseline captured and applied under HDR.
+  including a baseline captured and applied under HDR. #124 adds ADLX display
+  selection (serial, then a unique name, with unusable serials, shared serials,
+  same-name displays, unreadable fields and no match), and an ADLX lookup that
+  fails after capture reporting `BASELINE_RESTORE_FAILED` for restore and apply
+  with no ADLX write, or at capture leaving ADLX unwritable while Windows ramp
+  gamma still applies.
 
 `fixtures/gamma-envelope.json` is shared by the core, native-client, website,
 and C# tests. It covers both sides of the brightness boundaries 6/7, 29/30,
@@ -728,7 +733,8 @@ in `display-research.md`. Package and runtime measurements live in
 
 Not hardware-verified:
 
-- AMD writes on a discrete Radeon card, and AMD-driven multi-monitor behavior
+- AMD writes on a discrete Radeon card, and AMD-driven multi-monitor behavior,
+  including the #124 fail-closed mapping for same-model AMD displays
 - The NVIDIA watchdog and real restore-failure paths under HDR
 - mixed-GPU display control
 - suspend and resume, lock and unlock, refresh-rate and primary-display changes

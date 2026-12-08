@@ -186,6 +186,32 @@ re-gamma LUT is not used. `IADLXDisplayGamma.GetGammaRamp` returns `ADLX_FAIL`
 while the driver uses re-gamma coefficients, its default state, so the LUT is not
 capturable. The Windows ramp on the same display reads as the identity ramp.
 
+### AMD display mapping (#124)
+
+Each ADLX operation reads every ADLX display's name and EDID text, then maps the
+Windows display to exactly one of them before it reads or writes any color value.
+
+1. If the Windows EDID serial is usable, the one ADLX display whose EDID text
+   contains it as a whole token is selected. Usable follows the physical-identity
+   rule: at least four characters, not all zeros, and not a placeholder such as
+   `0` or `Unknown`. The serial may be the EDID serial descriptor text or the
+   decimal form of the numeric EDID serial.
+2. Otherwise the monitor name selects, as before: equal to, or contained in, the
+   Windows name.
+
+More than one possible match fails closed with `AMD_DISPLAY_AMBIGUOUS`, and an
+ADLX display whose name or EDID cannot be read counts as a possible match. Before
+#124 the first name or serial match was used, so two AMD displays of the same
+model could share one display's ADLX controls.
+
+ADLX documents `IADLXDisplay::EDID` only as a zero-terminated buffer, and no
+hardware record shows its text. If it does not carry the serial as text, the
+serial never matches, and two AMD displays with the same name both fail closed:
+their ADLX controls report unsupported, while gamma keeps using the Windows ramp
+of each GDI source. The whole-token match keeps a numeric serial from matching
+by chance inside hex-encoded EDID bytes. Same-model AMD multi-display behavior is
+hardware-unverified.
+
 ### AMD hardware record (#119)
 
 Owner host, 2026-11-20: Ryzen 9 9950X3D integrated AMD Radeon Graphics (RDNA 2,
@@ -328,7 +354,9 @@ post-release work.
   LGPL-3.0 wrapper. The packaging contract is compliant, but driver compatibility
   remains a risk.
 - AMD is verified only on an integrated RDNA 2 display, in SDR and under HDR.
-  Discrete Radeon cards and several AMD-driven displays remain unverified.
+  Discrete Radeon cards and several AMD-driven displays remain unverified. When
+  ADLX cannot tell same-model AMD displays apart, their AMD color controls fail
+  closed (#124); that path is hardware-unverified.
 - The G60SD endpoint IDs are verified independently across DisplayPort and HDMI
   reconnect, and both map to one hardware-verified physical profile ID. Panels
   without trustworthy EDID serials intentionally remain endpoint-specific; other

@@ -196,13 +196,21 @@ ownership tracking before it considers a replacement helper safe.
 - `VALUE_OUT_OF_RANGE`
 - `GAMMA_READ_FAILED`, `GAMMA_WRITE_FAILED`, `GAMMA_VERIFY_FAILED`
 - `NVIDIA_DISPLAY_NOT_FOUND`, `NVIDIA_VERIFY_FAILED`, `NVIDIA_RESTORE_FAILED`
-- `AMD_NOT_AVAILABLE`, `AMD_DISPLAY_NOT_FOUND`, `AMD_ADLX_FAILED`,
-  `AMD_VERIFY_FAILED`, `AMD_RESTORE_FAILED`
+- `AMD_NOT_AVAILABLE`, `AMD_DISPLAY_NOT_FOUND`, `AMD_DISPLAY_AMBIGUOUS`,
+  `AMD_ADLX_FAILED`, `AMD_VERIFY_FAILED`, `AMD_RESTORE_FAILED`
 - `BASELINE_OWNERSHIP_CHANGED`, `BASELINE_RESTORE_FAILED`, `COMMAND_FAILED`
 
 Native failures are returned as errors and logged to stderr; they do not crash
 Electron. Unsupported controls are explicit capability results and never silent
 no-ops.
+
+`AMD_DISPLAY_AMBIGUOUS` (#124) means more than one ADLX display could be the
+requested display, so the helper refuses every ADLX read and write for it. It is
+handled like `AMD_DISPLAY_NOT_FOUND`: the ADLX controls report unsupported with
+the message as their reason, and a restore that needs ADLX reports
+`BASELINE_RESTORE_FAILED`. The code was added within protocol version 2. Error
+codes are open strings; the client treats a code it does not know as a generic
+operation failure.
 
 ## TypeScript client surface
 
