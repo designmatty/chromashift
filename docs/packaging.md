@@ -4,11 +4,49 @@ ChromaShift uses Electron Builder 26.15.3 for Windows x64. Application JavaScrip
 is stored in ASAR. The native helper is published self-contained and copied
 outside ASAR with every runtime and native dependency it needs.
 
-The root npm override pins `@electron/get` to 5.1.0 for Electron Builder and
-Electron itself. This removes Builder's older `got` download chain, including
-the unpatched `http-cache-semantics` advisory GHSA-ch52-4w7c-c8xp. Keep the
-override until Builder depends on the current downloader. Validate changes with
-`npm ci`, `npm run verify`, and `npm run package:win`.
+The root npm override pins `@electron/get` to 5.1.0 for Electron itself, which
+declares `^5.0.0`. A nested override keeps `app-builder-lib` on its own
+`@electron/get` 3.1.0, matching its declared `^3.0.0`. Builder 26.15.3 passes Got
+options (`agent`, `timeout.request`) to the downloader and reads
+`error.response.statusCode`. `@electron/get` 5 uses Fetch, so forcing it on
+Builder would break Builder's proxy, timeout, and HTTP retry behavior. Builder's
+3.1.0 copy keeps the older `got` download chain on the development-only
+packaging path. Remove the nested override once Builder depends on
+`@electron/get` 5.
+
+A second override sets `tar` to the range `^8.1.5` for Electron Builder and
+`node-gyp`, which still declare `tar` ^7. The lockfile records 8.1.5. Every 7.x
+release is affected by high-severity advisories that 8.x fixes. Keep the override
+until both packages accept tar 8.
+
+- Electron Builder extracts two tarballs on Windows: the icons bundle and the
+  7-Zip toolset. It calls `tar.extract({ file, cwd, strip })`, which works on tar 8. The Electron and FFmpeg downloads are zips.
+- `node-gyp` 12.4.0 pipes its Electron header download into
+  `tar.extract({ strip, cwd, filter, onwarn })` as a writable stream. Tar 8
+  requires an explicit `input` or `file`, so a cold header download fails with
+  `extract needs input or file`. ChromaShift has no native Node addons, so
+  `@electron/rebuild` compiles nothing and packaging never reaches that path.
+  Adding a native Node addon requires revisiting the tar override first.
+
+With npm 11.6.2, a new or changed override applied only to a fresh resolution,
+with no `package-lock.json` and no `node_modules`. Against an existing lockfile
+or install tree, npm kept the previous resolution. After editing `overrides`:
+
+1. Rename `node_modules` (and any workspace `node_modules`) aside, for example to
+   `node_modules.old`. Don't delete it recursively, because its workspace
+   entries are junctions.
+2. Delete `package-lock.json` and run `npm install --package-lock-only`.
+3. Run `npm ci`, then remove each renamed folder from Command Prompt with
+   `rmdir /s /q node_modules.old`, which doesn't follow junctions. In PowerShell,
+   run it as `cmd /c rmdir /s /q node_modules.old`; PowerShell's own `rmdir` is
+   `Remove-Item`, which doesn't accept these switches.
+
+Confirm the pinned versions from the lockfile's `packages` entries, such as
+`node_modules/tar`, `node_modules/@electron/get`, and
+`node_modules/app-builder-lib/node_modules/@electron/get`. `npm ls` exits 1 with
+`ELSPROBLEMS` for overridden packages whose version falls outside the declared
+range. That's expected, so don't use its exit code as the check. Validate changes
+with `npm ci`, `npm run verify`, and `npm run package:win`.
 
 ## Commands
 
