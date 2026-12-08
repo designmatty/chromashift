@@ -7,8 +7,17 @@ outside ASAR with every runtime and native dependency it needs.
 The root npm override pins `@electron/get` to 5.1.0 for Electron Builder and
 Electron itself. This removes Builder's older `got` download chain, including
 the unpatched `http-cache-semantics` advisory GHSA-ch52-4w7c-c8xp. Keep the
-override until Builder depends on the current downloader. Validate changes with
-`npm ci`, `npm run verify`, and `npm run package:win`.
+override until Builder depends on the current downloader.
+
+A second override pins `tar` to 8.1.5 for Electron Builder and `node-gyp`, which
+still declare `tar` ^7. Every 7.x release is affected by high-severity advisories
+that 8.x fixes. Windows packaging doesn't extract tar archives, so the major
+version change is low risk. Keep the override until both packages accept tar 8.
+
+npm applies a new or changed override only to a fresh resolution. After editing
+`overrides`, regenerate `package-lock.json` with `node_modules` moved aside, then
+check `npm ls` for the pinned versions. Validate changes with `npm ci`,
+`npm run verify`, and `npm run package:win`.
 
 ## Commands
 
