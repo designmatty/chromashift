@@ -1,5 +1,7 @@
 const repository = 'designmatty/chromashift'
-export const releasesApiUrl = `https://api.github.com/repos/${repository}/releases`
+// One page of 100 keeps the newest stable release in view behind many newer
+// previews; GitHub's default page size is 30.
+export const releasesApiUrl = `https://api.github.com/repos/${repository}/releases?per_page=100`
 export const releasesPageUrl = `https://github.com/${repository}/releases`
 
 export interface Installer {

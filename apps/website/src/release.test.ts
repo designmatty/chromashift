@@ -206,6 +206,7 @@ describe('installerLine', () => {
 
 describe('fetchLatestInstaller', () => {
   it('requests the releases API without credentials or a referrer', async () => {
+    expect(new URL(releasesApiUrl).searchParams.get('per_page')).toBe('100')
     const fetchImplementation = vi.fn(async () => Response.json([]))
 
     await fetchLatestInstaller(fetchImplementation)
