@@ -7,9 +7,13 @@ import {
   type ProfileConfigurationStorage
 } from '@chromashift/core'
 import type { ForegroundApplication, NativeEvent } from '@chromashift/native-client'
-import { describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ActivationCoordinator } from '@main/activation-coordinator.js'
-import { AutomaticActivationController } from '@main/automatic-activation-controller.js'
+import {
+  AutomaticActivationController,
+  IGNORED_HANDOFF_RECHECK_MS,
+  SupersededPresenceCheckError
+} from '@main/automatic-activation-controller.js'
 import { isShellSurface } from '@main/shell-surface.js'
 import { FakeNativeDisplayPort } from '@main/testing/fake-native-display.js'
 import type { StructuredLogEvent, StructuredLogger } from '@main/structured-logger.js'
@@ -134,6 +138,26 @@ function harness(): Harness {
       check = next
     }
   }
+}
+
+/** A presence answer the test releases or fails later. */
+function deferred(): {
+  promise: Promise<boolean>
+  answer: (present: boolean) => void
+  fail: (error: Error) => void
+} {
+  let answer: (present: boolean) => void = () => undefined
+  let fail: (error: Error) => void = () => undefined
+  const promise = new Promise<boolean>((resolve, reject) => {
+    answer = resolve
+    fail = reject
+  })
+  return { promise, answer, fail }
+}
+
+/** Lets queued promise work run; setImmediate is never faked here. */
+async function settle(): Promise<void> {
+  for (let turn = 0; turn < 10; turn += 1) await new Promise((resolve) => setImmediate(resolve))
 }
 
 async function focusedGameA(): Promise<Harness> {
@@ -371,6 +395,280 @@ describe('remembered application on an ignored snapshot (#135)', () => {
     expect(h.logger.named('RememberedApplicationCleared')).toEqual([
       expect.objectContaining({ pid: gameA.pid, origin: 'startSuspended' })
     ])
+    await h.automatic.resumeCurrent(taskbar)
+
+    expect(h.automatic.state.currentTarget).toEqual(target('default'))
+  })
+})
+
+// Review of PR #137, finding 4: a close can move focus before the last window hides.
+describe('follow-up check after an ignored handoff', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  async function recheck(h: Harness): Promise<void> {
+    await vi.advanceTimersByTimeAsync(IGNORED_HANDOFF_RECHECK_MS)
+    await settle()
+    await h.automatic.waitForIdle()
+  }
+
+  it('applies Default when A was still visible at the handoff and closes just after', async () => {
+    const h = await focusedGameA()
+    await h.automatic.handleNativeEvent(foreground(taskbar))
+    expect(h.automatic.state.currentTarget).toEqual(target('game-a'))
+    h.windowless.add(gameA.pid)
+
+    await vi.advanceTimersByTimeAsync(IGNORED_HANDOFF_RECHECK_MS - 1)
+    expect(h.presenceChecks).toEqual([gameA.pid])
+    await recheck(h)
+
+    expect(h.presenceChecks).toEqual([gameA.pid, gameA.pid])
+    expect(h.automatic.state.currentTarget).toEqual(target('default'))
+    expect(h.logger.named('RememberedApplicationCleared')).toEqual([
+      expect.objectContaining({ pid: gameA.pid, origin: 'recheck' })
+    ])
+  })
+
+  it('checks only once more while A stays open', async () => {
+    const h = await focusedGameA()
+    await h.automatic.handleNativeEvent(foreground(chromaShift))
+
+    await recheck(h)
+    await recheck(h)
+    await recheck(h)
+
+    expect(h.presenceChecks).toEqual([gameA.pid, gameA.pid])
+    expect(h.automatic.state.currentTarget).toEqual(target('game-a'))
+  })
+
+  it('replaces the follow-up when a newer ignored handoff arrives', async () => {
+    const h = await focusedGameA()
+    await h.automatic.handleNativeEvent(foreground(taskbar))
+    await vi.advanceTimersByTimeAsync(IGNORED_HANDOFF_RECHECK_MS / 2)
+    await h.automatic.handleNativeEvent(foreground(chromaShift))
+    expect(h.presenceChecks).toHaveLength(2)
+
+    await vi.advanceTimersByTimeAsync(IGNORED_HANDOFF_RECHECK_MS / 2)
+    expect(h.presenceChecks).toHaveLength(2)
+    await recheck(h)
+    expect(h.presenceChecks).toHaveLength(3)
+    await recheck(h)
+    expect(h.presenceChecks).toHaveLength(3)
+  })
+
+  it.each<[string, (h: Harness) => Promise<unknown>]>([
+    ['a newer application', (h) => h.automatic.handleNativeEvent(foreground(gameB))],
+    ['a display transition', (h) => h.automatic.beginSystemTransition()],
+    ['a helper exit', (h) => h.automatic.handleNativeServiceExit()],
+    ['Preview beginning', (h) => h.automatic.beginPreview()]
+  ])('is cancelled by %s', async (_, cancel) => {
+    const h = await focusedGameA()
+    await h.automatic.handleNativeEvent(foreground(taskbar))
+    await cancel(h)
+    h.windowless.add(gameA.pid)
+
+    await recheck(h)
+
+    expect(h.presenceChecks).toEqual([gameA.pid])
+    expect(h.logger.named('RememberedApplicationCleared')).toEqual([])
+  })
+
+  it('is cancelled when Preview ends', async () => {
+    const h = await focusedGameA()
+    await h.automatic.beginPreview()
+    await h.automatic.handleNativeEvent(foreground(taskbar))
+    await h.automatic.cancelPreview()
+    h.windowless.add(gameA.pid)
+
+    await recheck(h)
+
+    expect(h.presenceChecks).toEqual([gameA.pid])
+    expect(h.automatic.state.currentTarget).toEqual(target('game-a'))
+  })
+
+  it('drops a follow-up answer when newer foreground activity arrives during it', async () => {
+    const h = await focusedGameA()
+    await h.automatic.handleNativeEvent(foreground(taskbar))
+    const pending = deferred()
+    h.setPresence(() => pending.promise)
+    await vi.advanceTimersByTimeAsync(IGNORED_HANDOFF_RECHECK_MS)
+    expect(h.presenceChecks).toEqual([gameA.pid, gameA.pid])
+
+    await h.automatic.beginPreview()
+    pending.answer(false)
+    await settle()
+
+    expect(h.logger.named('RememberedApplicationCleared')).toEqual([])
+    expect(h.automatic.state.queuedTarget).toBeNull()
+  })
+})
+
+// Review of PR #137, findings 1 and 2: an answer that spans a newer transition
+// or a helper exit belongs to superseded work.
+describe('presence checks superseded by a transition or helper exit', () => {
+  it('fails Resume, keeping the newer transition hold, when a transition begins during the check', async () => {
+    const h = await focusedGameA()
+    await h.automatic.suspendWrites()
+    const pending = deferred()
+    h.setPresence(() => pending.promise)
+    const resuming = h.automatic.resumeCurrent(taskbar)
+    await settle()
+    await h.automatic.beginSystemTransition()
+    const applies = h.native.applied.length
+    pending.answer(false)
+
+    await expect(resuming).rejects.toBeInstanceOf(SupersededPresenceCheckError)
+    expect(h.native.applied).toHaveLength(applies)
+    expect(h.logger.named('RememberedApplicationCleared')).toEqual([])
+    // Writes stay suspended, so completing the transition writes nothing either.
+    await h.automatic.completeSystemTransition(true)
+    expect(h.native.applied).toHaveLength(applies)
+  })
+
+  it('fails Resume when the helper exits during the check', async () => {
+    const h = await focusedGameA()
+    await h.automatic.suspendWrites()
+    const pending = deferred()
+    h.setPresence(() => pending.promise)
+    const resuming = h.automatic.resumeCurrent(chromaShift)
+    await settle()
+    const applies = h.native.applied.length
+    // The client rejects pending requests in the same turn it emits its exit.
+    void h.automatic.handleNativeServiceExit()
+    pending.fail(new Error('DisplayService exited (code=1, signal=null)'))
+
+    await expect(resuming).rejects.toBeInstanceOf(SupersededPresenceCheckError)
+    expect(h.native.applied).toHaveLength(applies)
+    expect(h.logger.named('ForegroundWindowPresenceCheckFailed')).toEqual([])
+  })
+
+  it('fails a recovery start when the replacement helper exits during the check', async () => {
+    const h = await focusedGameA()
+    await h.automatic.handleNativeServiceExit()
+    const pending = deferred()
+    h.setPresence(() => pending.promise)
+    const starting = h.automatic.start(taskbar)
+    await settle()
+    void h.automatic.handleNativeServiceExit()
+    pending.fail(new Error('DisplayService exited (code=1, signal=null)'))
+
+    await expect(starting).rejects.toBeInstanceOf(SupersededPresenceCheckError)
+    expect(h.automatic.enabled).toBe(false)
+    expect(h.logger.named('AutomaticActivationDisabled')).toHaveLength(1)
+  })
+
+  it('still starts when only a display transition begins during the startup check', async () => {
+    const h = await focusedGameA()
+    await h.automatic.handleNativeServiceExit()
+    h.windowless.add(gameA.pid)
+    const pending = deferred()
+    h.setPresence(() => pending.promise)
+    const starting = h.automatic.start(taskbar)
+    await settle()
+    await h.automatic.beginSystemTransition()
+    pending.answer(false)
+
+    await expect(starting).resolves.not.toBeNull()
+    expect(h.automatic.enabled).toBe(true)
+    expect(h.logger.named('RememberedApplicationCleared')).toHaveLength(1)
+  })
+
+  it.each<[string, (h: Harness, pending: ReturnType<typeof deferred>) => Promise<unknown>]>([
+    [
+      'a display transition',
+      async (h, pending) => {
+        await h.automatic.beginSystemTransition()
+        pending.answer(false)
+      }
+    ],
+    [
+      'a helper exit',
+      async (h, pending) => {
+        void h.automatic.handleNativeServiceExit()
+        pending.fail(new Error('DisplayService exited (code=1, signal=null)'))
+      }
+    ]
+  ])('drops a foreground answer that spans %s', async (_, supersede) => {
+    const h = await focusedGameA()
+    const pending = deferred()
+    h.setPresence(() => pending.promise)
+    const ignored = h.automatic.handleNativeEvent(foreground(taskbar))
+    await settle()
+    await supersede(h, pending)
+
+    await expect(ignored).resolves.toBeUndefined()
+    expect(h.logger.named('RememberedApplicationCleared')).toEqual([])
+    expect(h.logger.named('ForegroundWindowPresenceCheckFailed')).toEqual([])
+  })
+})
+
+// Review of PR #137, finding 3: ignored handoffs during startup keep their order.
+describe('ignored handoffs buffered while activation starts', () => {
+  async function restartWithBuffered(
+    present: boolean,
+    start: (h: Harness) => Promise<unknown>
+  ): Promise<Harness> {
+    const h = await focusedGameA()
+    await h.automatic.handleNativeServiceExit()
+    const first = deferred()
+    h.setPresence((pid) =>
+      pid === gameA.pid ? first.promise : Promise.resolve(!h.windowless.has(pid))
+    )
+    const starting = start(h)
+    await settle()
+    // B takes the foreground and closes into the taskbar before startup finishes.
+    await h.automatic.handleNativeEvent(foreground(gameB))
+    await h.automatic.handleNativeEvent(foreground(taskbar))
+    await h.automatic.handleNativeEvent(foreground(chromaShift))
+    if (!present) h.windowless.add(gameB.pid)
+    first.answer(false)
+    await starting
+    return h
+  }
+
+  it('checks B after startup applies it, and applies Default when B has closed', async () => {
+    const h = await restartWithBuffered(false, (h) => h.automatic.start(taskbar))
+
+    expect(h.presenceChecks).toEqual([gameA.pid, gameB.pid])
+    expect(h.automatic.state.currentTarget).toEqual(target('default'))
+    expect(h.logger.named('RememberedApplicationCleared')).toEqual([
+      expect.objectContaining({ pid: gameA.pid, origin: 'startup' }),
+      expect.objectContaining({ pid: gameB.pid, origin: 'startup' })
+    ])
+  })
+
+  it('keeps B after startup when it still has a window', async () => {
+    const h = await restartWithBuffered(true, (h) => h.automatic.start(taskbar))
+
+    expect(h.presenceChecks).toEqual([gameA.pid, gameB.pid])
+    expect(h.automatic.state.currentTarget).toEqual(target('game-b'))
+  })
+
+  it('does not check an app that a later buffered window replaced', async () => {
+    const h = await focusedGameA()
+    await h.automatic.handleNativeServiceExit()
+    await h.automatic.handleNativeEvent(foreground(taskbar))
+    await h.automatic.handleNativeEvent(foreground(gameB))
+
+    await h.automatic.start(gameB)
+
+    expect(h.presenceChecks).toEqual([])
+    expect(h.automatic.state.currentTarget).toEqual(target('game-b'))
+  })
+
+  it('starts suspended without B when it closed into the taskbar, so Resume applies Default', async () => {
+    const h = await focusedGameA()
+    await h.automatic.handleNativeServiceExit()
+    await h.automatic.handleNativeEvent(foreground(gameB))
+    await h.automatic.handleNativeEvent(foreground(taskbar))
+    h.windowless.add(gameB.pid)
+
+    await h.automatic.startSuspended(taskbar, { kind: 'automatic' }, target('game-a'))
+    expect(h.presenceChecks).toEqual([gameB.pid])
     await h.automatic.resumeCurrent(taskbar)
 
     expect(h.automatic.state.currentTarget).toEqual(target('default'))

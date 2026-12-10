@@ -187,11 +187,21 @@ process with a visible window is present. A process running only in the tray is
 not. Electron asks it when an ignored window, such as the taskbar or ChromaShift
 itself, takes the foreground, and before startup, suspended startup, or Resume
 reuses a remembered app because the foreground snapshot is ignored. If the
-remembered app has no window, Electron resolves with no application. If the
-request fails, Electron keeps the remembered app. Nothing polls for a remembered
-app that closes while an ignored window stays in the foreground; the next
-foreground event resolves it. An older helper answers `COMMAND_UNKNOWN`, which
-keeps the remembered app as before, so the addition keeps protocol version `2`.
+remembered app has no window, Electron resolves with no application. A close
+can move focus before the app's last window hides, so after a `present: true`
+answer to an ignored foreground event Electron asks once more after 500 ms.
+A newer foreground event, a display transition, a helper exit, or Preview
+beginning or ending cancels that follow-up. Nothing polls for a remembered app
+that closes while an ignored window stays in the foreground; the next foreground
+event resolves it.
+
+If `EnumWindows` fails, the request returns `WINDOW_ENUMERATION_FAILED` with
+the Win32 error in the message, rather than reporting the app as absent from a
+partial list. On any failed request Electron keeps the remembered app. An
+answer that spans a helper exit, or a display transition for an ignored event
+or Resume, is discarded: Resume then fails into Safety blocked and startup fails
+so recovery retries. An older helper answers `COMMAND_UNKNOWN`, which keeps the
+remembered app as before, so the addition keeps protocol version `2`.
 
 `displayTopologyChanged` originates from the Windows display-settings event and
 is only a refresh signal. Electron debounces it with screen and power events;
@@ -213,6 +223,7 @@ ownership tracking before it considers a replacement helper safe.
 - `AMD_NOT_AVAILABLE`, `AMD_DISPLAY_NOT_FOUND`, `AMD_ADLX_FAILED`,
   `AMD_VERIFY_FAILED`, `AMD_RESTORE_FAILED`
 - `BASELINE_OWNERSHIP_CHANGED`, `BASELINE_RESTORE_FAILED`, `COMMAND_FAILED`
+- `WINDOW_ENUMERATION_FAILED`
 
 Native failures are returned as errors and logged to stderr; they do not crash
 Electron. Unsupported controls are explicit capability results and never silent

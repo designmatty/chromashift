@@ -121,13 +121,24 @@ unowned, and not a tool window. The check uses `foreground.windowPresent` and
 does not need a readable path or title. When the window is gone, for example
 after the app closed or closed to the tray, automatic activation resolves with
 no application: Default, or the manual override if one is active. The cleared
-app is logged as `RememberedApplicationCleared`. Startup after a helper restart,
-suspended startup, and Resume apply the same check when their foreground
-snapshot is ignored. A failed check keeps the remembered application and logs
+app is logged as `RememberedApplicationCleared`. Because a closing app can yield
+focus before its last window hides, a present answer gets one follow-up check
+after 500 ms, outside the activation queue. A newer foreground event, a display
+transition, a helper exit, or Preview beginning or ending cancels it.
+
+Startup after a helper restart, suspended startup, and Resume apply the same
+check when their foreground snapshot is ignored. Ignored events that arrive
+before activation is enabled are buffered in order with other foreground
+events; when the last buffered event is ignored, startup checks the app it
+followed. A failed check keeps the remembered application and logs
 `ForegroundWindowPresenceCheckFailed`. A foreground event that arrives during
-the check wins. Known limitation: nothing is checked while an ignored window
-stays in the foreground, so if the remembered app closes then, its profile stays
-until the next foreground event.
+the check wins. An answer that spans a helper exit is discarded, and so is one
+that spans the start of a display transition, except during startup, where a
+transition only holds writes. A discarded answer fails Resume into Safety
+blocked, without releasing the newer transition hold, and fails startup so
+helper recovery retries. Known limitation: nothing is checked while an ignored
+window stays in the foreground, so if the remembered app closes then, its profile
+stays until the next foreground event.
 
 ## Activation
 

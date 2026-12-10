@@ -54,11 +54,13 @@ internal sealed class ForegroundApplicationService
     internal bool HasApplicationWindow(uint processId)
     {
         var windows = new List<IntPtr>();
-        _ = EnumWindows((window, _) =>
+        // The callback never stops early, so false means enumeration failed.
+        var enumerated = EnumWindows((window, _) =>
         {
             windows.Add(window);
             return true;
         }, IntPtr.Zero);
+        ApplicationWindowFilter.EnsureEnumerated(enumerated, Marshal.GetLastWin32Error());
         return ApplicationWindowFilter.HasApplicationWindow(
             new Win32TopLevelWindowProbe(GetShellWindow()),
             windows,
@@ -202,7 +204,7 @@ internal sealed class ForegroundApplicationService
 
     private delegate bool EnumWindowsCallback(IntPtr window, IntPtr parameter);
 
-    [DllImport("user32.dll")]
+    [DllImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool EnumWindows(EnumWindowsCallback callback, IntPtr parameter);
 

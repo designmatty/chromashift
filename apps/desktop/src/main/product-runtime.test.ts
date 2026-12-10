@@ -3005,6 +3005,40 @@ describe('closed remembered app with a shell surface focused', () => {
       vi.unstubAllEnvs()
     }
   })
+
+  // Review of PR #137, finding 2: a helper exit during Resume's check is not success.
+  it('stays Safety blocked when the helper exits while Resume checks the game', async () => {
+    vi.stubEnv('SystemRoot', systemRoot)
+    const h = await createHarness({}, { profiles: [reorderProfile('game')] })
+    try {
+      await h.runtime.start()
+      h.client.emitForegroundApplication(game)
+      await vi.waitFor(() =>
+        expect(h.intent().intendedTarget).toEqual({ kind: 'profile', profileId: 'game' })
+      )
+      await h.runtime.productController!.controlChromaShift('pause')
+      h.client.foregroundApplication = taskbar
+      let fail: (error: Error) => void = () => undefined
+      let asked = false
+      h.client.isApplicationWindowPresent = () =>
+        new Promise<boolean>((_, reject) => {
+          asked = true
+          fail = reject
+        })
+      const resuming = h.runtime.productController!.controlChromaShift('resume')
+      await vi.waitFor(() => expect(asked).toBe(true))
+      // The real client rejects pending requests in the same turn it emits exit.
+      h.client.emitExit()
+      fail(new Error('DisplayService exited (code=1, signal=null)'))
+
+      await expect(resuming).rejects.toThrow('Retry to resume')
+      expect(h.intent().chromaShiftStatus).toBe('safetyBlocked')
+      expect(h.intent().pendingControlOperation).toBe('resume')
+    } finally {
+      h.runtime.dispose()
+      vi.unstubAllEnvs()
+    }
+  })
 })
 
 describe('capability reads during profile switches (#102)', () => {

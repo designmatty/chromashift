@@ -1,3 +1,4 @@
+using ChromaShift.DisplayService.Core;
 using ChromaShift.DisplayService.Services;
 using Xunit;
 
@@ -62,6 +63,22 @@ public sealed class ApplicationWindowFilterTests
         var probe = new FakeProbe(new FakeWindow(GameWindow, 0));
 
         Assert.False(ApplicationWindowFilter.HasApplicationWindow(probe, probe.Handles, 0));
+    }
+
+    [Fact]
+    public void FailsTheRequestWhenEnumerationFails()
+    {
+        var exception = Assert.Throws<DisplayOperationException>(
+            () => ApplicationWindowFilter.EnsureEnumerated(false, 1400));
+
+        Assert.Equal("WINDOW_ENUMERATION_FAILED", exception.Code);
+        Assert.Contains("1400", exception.Message);
+    }
+
+    [Fact]
+    public void AcceptsACompletedEnumeration()
+    {
+        ApplicationWindowFilter.EnsureEnumerated(true, 0);
     }
 
     private sealed record FakeWindow(IntPtr Handle, uint ProcessId)
