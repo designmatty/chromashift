@@ -193,17 +193,36 @@ requested Windows display to exactly one ADLX display before it obtains the ADLX
 custom color interface. Every caller passes the Windows enumeration that
 resolved the requested display.
 
-1. **Serial pass.** It uses no Windows enumeration. Usable serials follow the
-   physical-identity rule: at least four characters, not all zeros, and not a
-   placeholder such as `0` or `Unknown`. The serial may be the EDID serial
-   descriptor text or the decimal form of the numeric EDID serial. If the
-   requested display's serial is usable, the ADLX displays whose EDID text
-   contains it as a whole token are counted.
-   - Exactly one such display, and no ADLX display with an unreadable EDID:
-     that display is selected.
-   - Two or more, or one plus an unreadable EDID: `AMD_DISPLAY_AMBIGUOUS`.
-     The name is not consulted.
-   - None, even with unreadable EDIDs: the name pass decides.
+**AMD-capable endpoints.** Both passes count the other displays in a Windows
+enumeration that ADLX could also list:
+
+- AMD-vendor endpoints count one by one, even when they share the requested
+  display's physical ID. A physical ID hashes manufacturer and serial, and two
+  different panels can share both.
+- Unknown-vendor endpoints count only when their physical ID differs from the
+  requested display's. That includes USB, DisplayLink, indirect and virtual
+  display adapters, whose vendor Windows doesn't name.
+- NVIDIA and Intel endpoints never count. So the G60SD's NVIDIA DP endpoint
+  beside its AMD HDMI endpoint doesn't block, and neither does a same-panel DP
+  endpoint whose adapter Windows can't name.
+
+1. **Serial pass.** It reads no Windows enumeration beyond the resolving one.
+   Usable serials follow the physical-identity rule: at least four characters,
+   not all zeros, and not a placeholder such as `0` or `Unknown`. The serial may
+   be the EDID serial descriptor text or the decimal form of the numeric EDID
+   serial. If the requested display's serial is usable, the pass checks two
+   things:
+   - **Another endpoint reports the serial.** If another AMD-capable endpoint
+     in the resolving enumeration reports the same serial (trimmed,
+     case-insensitive), the result is `AMD_DISPLAY_AMBIGUOUS`, and the name
+     pass is not tried.
+   - **Which ADLX EDIDs carry the serial.** Otherwise the ADLX displays whose
+     EDID text contains the serial as a whole token are counted:
+     - Exactly one such display, and no ADLX display with an unreadable EDID:
+       that display is selected.
+     - Two or more, or one plus an unreadable EDID: `AMD_DISPLAY_AMBIGUOUS`.
+       The name is not consulted.
+     - None, even with unreadable EDIDs: the name pass decides.
 2. **Name pass.** A name can't prove identity when more than one AMD-capable
    display exists, so the name pass works only in a single-AMD-display world.
    - No ADLX display has a readable name that equals, or is contained in, the
@@ -211,36 +230,55 @@ resolved the requested display.
    - Otherwise every one of these must hold, or the pass fails with
      `AMD_DISPLAY_AMBIGUOUS`:
      - ADLX lists exactly one display, and that is the name match.
-     - The Windows enumeration that resolved the requested display shows it as
-       the only AMD-capable physical display.
+     - In the Windows enumeration that resolved the requested display, the
+       requested endpoint is the only AMD-vendor endpoint, and no
+       unknown-vendor endpoint has another physical ID.
      - One fresh Windows enumeration, read once and only now, succeeds and shows
        the same.
 
-     AMD-capable means an AMD or unknown-vendor endpoint. NVIDIA and Intel
-     endpoints don't count. Endpoints of one panel are grouped by stable
-     physical ID, so the G60SD's NVIDIA DP endpoint beside its AMD HDMI endpoint
-     is the same panel.
-
 An unreadable field never confirms a match. Windows and ADLX are enumerated
 separately, so either can briefly omit a display during a hotplug or driver
-transition. Checking both Windows enumerations closes the cases where Windows
-still lists another AMD-capable panel in either one. A name match can still
-reach the wrong panel only if Windows lists one panel throughout while ADLX
-lists only a different panel of the same model. That needs opposite dropouts in
-the two enumerations at once. A validated adapter and target association
-between ADLX and Windows would close it; ChromaShift doesn't have one.
+transition. The rules above close the cases where Windows still lists the other
+panel. Before #124 the first name or serial match was used, so two AMD displays
+of the same model could share one display's ADLX controls.
 
-Before #124 the first name or serial match was used, so two AMD displays of the
-same model could share one display's ADLX controls.
+**Residual risk.** Both passes assume that every panel ADLX lists also appears
+in the resolving Windows enumeration. It must be an AMD-vendor endpoint, or an
+unknown-vendor endpoint of another physical display, and Windows must report the
+same serial that its ADLX EDID text carries. The serial pass relies on this to
+treat a serial no other listed endpoint reports as belonging to the requested
+panel. A lookup can still reach the wrong panel in these cases:
+
+- Windows omits the panel ADLX lists while ADLX omits the requested panel. Both
+  must happen in the same lookup. For the serial pass, the two panels must also
+  share the serial; for the name pass, the ADLX name must match.
+- Windows reports a different serial for that other panel than the one its ADLX
+  EDID text carries.
+- The other panel shares the requested display's manufacturer and serial,
+  Windows lists it on an unknown-vendor adapter, and ADLX lists it.
+
+A validated adapter and target association between ADLX and Windows would
+close these; ChromaShift doesn't have one.
 
 **What this means.** On a host with two or more AMD-capable physical displays,
 an AMD display gets ADLX color controls only when the serial pass identifies it.
+That includes one AMD display beside a USB, DisplayLink or virtual display.
 ADLX documents `IADLXDisplay::EDID` only as a zero-terminated buffer, and no
 hardware record shows its text. If that text doesn't carry the Windows serial
 as a whole token, every AMD display on such a host fails closed. The whole-token
 match keeps a numeric serial from matching by chance inside hex-encoded EDID
 bytes. Hosts with one AMD-capable physical display, like the #119 and #122
 setups, can select through either pass.
+
+**Recovering a display that was matched by name.** A display whose ADLX values
+were captured through the name pass can't be restored while a second AMD-capable
+display is connected. That includes another AMD monitor, or a USB, DisplayLink
+or virtual display. Every restore then fails with `BASELINE_RESTORE_FAILED`:
+the next profile write, Retry, restore-all, the emergency shortcut, and
+shutdown. ChromaShift shows Safety blocked. The display keeps its profile
+output, and ChromaShift keeps the captured original settings for the next
+attempt. To recover, disconnect the other display, then use Retry or the
+emergency shortcut.
 
 When the lookup fails, the ADLX controls report unsupported with the failure as
 their reason. Gamma remains a Windows-ramp capability in SDR, because the ramp
@@ -262,8 +300,10 @@ the error. The entry gives:
 
 - the pass that decided, the selected ADLX position, the failure code and
   reason, and whether the requested display's serial is usable;
-- the ADLX display count, and the number of AMD-capable physical displays,
-  unknown vendors included, in the resolving Windows enumeration;
+- the ADLX display count, and the number of AMD-capable displays in the
+  resolving Windows enumeration: AMD-vendor endpoints one by one, plus
+  unknown-vendor displays that share no AMD endpoint's physical ID, so a
+  single-AMD host shows 1;
 - whether the fresh enumeration was `notRead`, `unreadable` or `read`, and its
   AMD-capable count;
 - for each ADLX display, whether its name was readable and matches, its EDID

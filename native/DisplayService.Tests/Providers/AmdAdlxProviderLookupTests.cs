@@ -160,9 +160,14 @@ public sealed class AmdAdlxProviderLookupTests
     }
 
     [Theory]
-    [InlineData("nvidia")]
-    [InlineData("unknown")]
-    public void TheG60sdHdrSetupSelectsItsAdlxDisplayBesideItsOwnDisplayPortEndpoint(string displayPortVendor)
+    [InlineData("nvidia", null, 1)]
+    [InlineData("unknown", null, 1)]
+    [InlineData("nvidia", "Serial: HNAY301023\n", 0)]
+    [InlineData("unknown", "Serial: HNAY301023\n", 0)]
+    public void TheG60sdHdrSetupSelectsItsAdlxDisplayBesideItsOwnDisplayPortEndpoint(
+        string displayPortVendor,
+        string? edid,
+        int windowsReads)
     {
         // #122: the G60SD over HDMI on the integrated Radeon with HDR on. Its DP
         // endpoint has a different product code but the same physical ID.
@@ -170,11 +175,110 @@ public sealed class AmdAdlxProviderLookupTests
         var displayPort = Endpoint("display:g60sd-dp", "SAM", "HNAY301023", "Odyssey G60SD", displayPortVendor);
         var vg278 = Endpoint("display:vg278-dp", "AUS", "JCLMQS152284", "VG278", "nvidia");
         Assert.Equal(hdmi.PhysicalId, displayPort.PhysicalId);
-        IReadOnlyList<DisplayDescriptor> windows = [hdmi, displayPort, vg278];
-        using var adlx = new FakeAdlx(() => windows, ("Odyssey G60SD", null));
+        var registry = new SequenceRegistry([hdmi, displayPort, vg278]);
+        using var adlx = new FakeAdlx(registry.List, ("Odyssey G60SD", edid));
 
-        adlx.Provider.Restore(hdmi, windows, CapturedAmd.Original);
+        // The DP endpoint reports the same serial, but it is the same panel.
+        adlx.Provider.Restore(hdmi, registry.Current, CapturedAmd.Original);
 
+        Assert.Equal([0], adlx.CustomColorRequests);
+        Assert.Equal(20, adlx.Brightness[0]);
+        Assert.Equal(windowsReads, registry.Reads);
+    }
+
+    [Fact]
+    public void ASerialSharedAcrossManufacturersCannotLetTheSerialPassRestoreAnotherPanel()
+    {
+        // #124 re-review 2, P2-1. Two different panels report the same usable EDID
+        // serial (the numeric 0x01010101). Different manufacturers, so different
+        // physical IDs.
+        var a = Endpoint("display:a", "AAA", "16843009", "Alpha 27", "amd");
+        var b = Endpoint("display:b", "BBB", "16843009", "Beta 24", "amd");
+        Assert.NotEqual(a.PhysicalId, b.PhysicalId);
+        var registry = new SequenceRegistry([a, b]);
+
+        // ADLX lists both: refused.
+        using (var both = new FakeAdlx(registry.List, ("Alpha 27", "Serial: 16843009"), ("Beta 24", "Serial: 16843009")))
+        {
+            Assert.Equal("AMD_DISPLAY_AMBIGUOUS", Assert.Throws<DisplayOperationException>(() =>
+                both.Provider.Restore(a, registry.Current, CapturedAmd.Original)).Code);
+            Assert.Empty(both.CustomColorRequests);
+        }
+
+        // ADLX briefly lists only B. Windows lists A and B throughout.
+        using var adlx = new FakeAdlx(registry.List, ("Beta 24", "Serial: 16843009"));
+        var baselines = Manager(registry, adlx);
+        baselines.Capture(a.Id);
+        var readsBefore = registry.Reads;
+
+        var error = Assert.Throws<DisplayOperationException>(() => baselines.Restore(a.Id));
+
+        Assert.Equal("BASELINE_RESTORE_FAILED", error.Code);
+        Assert.Contains("Another AMD display in Windows reports the same serial", error.Message);
+        Assert.Empty(adlx.CustomColorRequests);
+        Assert.Equal(70, adlx.Brightness[0]);
+        Assert.True(baselines.HasBaseline(a.Id));
+        Assert.Equal(1, registry.Reads - readsBefore);
+        Assert.Equal(AmdDisplaySelector.SerialPass, adlx.Logged.Last()["pass"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public void TwoPanelsSharingAPhysicalIdCannotPassAsOneAmdDisplay()
+    {
+        // #124 re-review 2, P2-2. Same manufacturer and serial, different product:
+        // one physical ID, two AMD endpoints.
+        var a = Endpoint("display:a", "XYZ", "16843009", "XG2402 Pro", "amd");
+        var b = Endpoint("display:b", "XYZ", "16843009", "XG2402", "amd");
+        Assert.Equal(a.PhysicalId, b.PhysicalId);
+        var registry = new SequenceRegistry([a, b]);
+        // ADLX lists only B; its EDID text does not carry the serial as a token,
+        // and its name is contained in A's.
+        using var adlx = new FakeAdlx(registry.List, ("XG2402", "00FFFFFFFFFFFF00"));
+        var baselines = Manager(registry, adlx);
+        baselines.Capture(a.Id);
+
+        var error = Assert.Throws<DisplayOperationException>(() => baselines.Restore(a.Id));
+
+        Assert.Equal("BASELINE_RESTORE_FAILED", error.Code);
+        Assert.Empty(adlx.CustomColorRequests);
+        Assert.Equal(70, adlx.Brightness[0]);
+        Assert.True(baselines.HasBaseline(a.Id));
+    }
+
+    [Fact]
+    public void TwoPanelsSharingAPhysicalIdAreRefusedWhenAdlxListsBoth()
+    {
+        var a = Endpoint("display:a", "XYZ", "16843009", "XG2402 Pro", "amd");
+        var b = Endpoint("display:b", "XYZ", "16843009", "XG2402", "amd");
+        IReadOnlyList<DisplayDescriptor> windows = [a, b];
+        using var adlx = new FakeAdlx(() => windows, ("XG2402 Pro", "00FF"), ("XG2402", "00FF"));
+
+        Assert.Equal("AMD_DISPLAY_AMBIGUOUS", Assert.Throws<DisplayOperationException>(() =>
+            adlx.Provider.Restore(a, windows, CapturedAmd.Original)).Code);
+        Assert.Empty(adlx.CustomColorRequests);
+    }
+
+    [Fact]
+    public void ASecondAmdMonitorAddedAfterANameCaptureBlocksRestoreUntilItIsRemoved()
+    {
+        // #124 re-review 2, P2-3: the documented recovery is to disconnect the
+        // other display, then Retry or use the emergency shortcut.
+        var vg278 = Endpoint("display:vg278", "AUS", "JCLMQS152284", "VG278", "amd");
+        var other = Endpoint("display:other", "DEL", "ZZZ99999", "Dell P2422H", "amd");
+        var registry = new SequenceRegistry([vg278]);
+        using var adlx = new FakeAdlx(registry.List, ("VG278", ""));
+        var baselines = Manager(registry, adlx);
+        baselines.Capture(vg278.Id);
+
+        registry.Current = [vg278, other];
+        Assert.Equal("BASELINE_RESTORE_FAILED", Assert.Throws<DisplayOperationException>(() => baselines.Restore(vg278.Id)).Code);
+        Assert.Equal("BASELINE_RESTORE_FAILED", Assert.Throws<DisplayOperationException>(() =>
+            baselines.RestoreAll(failOnError: true, discardDisconnected: true)).Code);
+        Assert.Empty(adlx.CustomColorRequests);
+        Assert.True(baselines.HasBaseline(vg278.Id));
+
+        registry.Current = [vg278];
+        Assert.True(baselines.Restore(vg278.Id)["restored"]!.GetValue<bool>());
         Assert.Equal([0], adlx.CustomColorRequests);
         Assert.Equal(20, adlx.Brightness[0]);
     }

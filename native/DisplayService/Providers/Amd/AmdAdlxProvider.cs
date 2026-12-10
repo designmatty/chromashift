@@ -224,8 +224,7 @@ internal sealed class AmdAdlxProvider : IAmdColorProvider, IDisposable
             IReadOnlyList<WindowsEndpoint>? current = null;
             var selection = AmdDisplaySelector.Evaluate(
                 display.Name,
-                display.SerialNumber,
-                display.PhysicalId,
+                Endpoint(display),
                 identities,
                 resolving,
                 () =>
@@ -235,9 +234,9 @@ internal sealed class AmdAdlxProvider : IAmdColorProvider, IDisposable
                     return current;
                 });
             var selectionTopology = new Func<AmdSelectionTopology>(() => new(
-                AmdDisplaySelector.AmdPhysicalDisplays(resolving).Count,
+                AmdDisplaySelector.CountAmdCapableDisplays(resolving),
                 currentWindowsList,
-                current is null ? null : AmdDisplaySelector.AmdPhysicalDisplays(current).Count));
+                current is null ? null : AmdDisplaySelector.CountAmdCapableDisplays(current)));
             if (selection.Index is not { } selectedIndex)
             {
                 LogSelection(display, identities, selectionTopology, selection);
@@ -265,7 +264,10 @@ internal sealed class AmdAdlxProvider : IAmdColorProvider, IDisposable
     }
 
     private static WindowsEndpoint[] Endpoints(IReadOnlyList<DisplayDescriptor> topology) =>
-        topology.Select(endpoint => new WindowsEndpoint(endpoint.PhysicalId, endpoint.Adapter.Vendor)).ToArray();
+        topology.Select(Endpoint).ToArray();
+
+    private static WindowsEndpoint Endpoint(DisplayDescriptor display) =>
+        new(display.Id, display.PhysicalId, display.Adapter.Vendor, display.SerialNumber);
 
     /// <summary>The fresh Windows enumeration for the name pass; null when the read fails.</summary>
     private IReadOnlyList<WindowsEndpoint>? ReadCurrentEndpoints()

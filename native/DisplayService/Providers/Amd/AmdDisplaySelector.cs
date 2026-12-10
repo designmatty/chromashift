@@ -8,8 +8,8 @@ namespace ChromaShift.DisplayService.Providers.Amd;
 /// </summary>
 internal sealed record AdlxDisplayIdentity(string? Name, string? Edid);
 
-/// <summary>One endpoint of a Windows enumeration, as the name pass counts it.</summary>
-internal sealed record WindowsEndpoint(string PhysicalId, string Vendor);
+/// <summary>One endpoint of a Windows enumeration, as the selector compares it.</summary>
+internal sealed record WindowsEndpoint(string Id, string PhysicalId, string Vendor, string? SerialNumber);
 
 /// <summary>
 /// The selected ADLX index, or the failure. <see cref="Pass"/> is the pass that
@@ -32,20 +32,21 @@ internal static class AmdDisplaySelector
     /// <summary>Returns the selected ADLX index, or throws the selection failure.</summary>
     internal static int Select(
         string displayName,
-        string? serialNumber,
-        string physicalId,
+        WindowsEndpoint requested,
         IReadOnlyList<AdlxDisplayIdentity> adlxDisplays,
         IReadOnlyList<WindowsEndpoint> resolvingTopology,
         Func<IReadOnlyList<WindowsEndpoint>?> readCurrentTopology)
     {
-        var selection = Evaluate(displayName, serialNumber, physicalId, adlxDisplays, resolvingTopology, readCurrentTopology);
+        var selection = Evaluate(displayName, requested, adlxDisplays, resolvingTopology, readCurrentTopology);
         return selection.Index ?? throw selection.Failure!;
     }
 
     /// <summary>
-    /// The serial pass decides first, without any Windows list. The name pass runs
-    /// only when the serial pass found no match.
+    /// The serial pass decides first, using only the enumeration that resolved
+    /// the requested display. The name pass runs only when the serial pass found
+    /// no match.
     /// </summary>
+    /// <param name="requested">The requested display's endpoint, from the resolving enumeration.</param>
     /// <param name="resolvingTopology">The Windows enumeration that resolved the requested display.</param>
     /// <param name="readCurrentTopology">
     /// Reads the Windows enumeration again, called at most once and only by the
@@ -53,27 +54,35 @@ internal static class AmdDisplaySelector
     /// </param>
     internal static AmdDisplaySelection Evaluate(
         string displayName,
-        string? serialNumber,
-        string physicalId,
+        WindowsEndpoint requested,
         IReadOnlyList<AdlxDisplayIdentity> adlxDisplays,
         IReadOnlyList<WindowsEndpoint> resolvingTopology,
         Func<IReadOnlyList<WindowsEndpoint>?> readCurrentTopology) =>
-        SelectBySerial(displayName, serialNumber, adlxDisplays)
-        ?? SelectByName(displayName, physicalId, adlxDisplays, resolvingTopology, readCurrentTopology);
+        SelectBySerial(displayName, requested, adlxDisplays, resolvingTopology)
+        ?? SelectByName(displayName, requested, adlxDisplays, resolvingTopology, readCurrentTopology);
 
     /// <summary>
-    /// A usable Windows EDID serial (<see cref="IsUsableSerial"/>) selects the one
-    /// ADLX display whose EDID text contains it as a whole token. Two such
-    /// displays, or one plus a display whose EDID is unreadable, are ambiguous.
-    /// Null when the pass does not decide: no usable serial, or no EDID carries it.
+    /// A usable Windows EDID serial (<see cref="IsUsableSerial"/>) decides only
+    /// when no other AMD-capable endpoint in the resolving enumeration reports
+    /// it (<see cref="SharesSerial"/>); otherwise the pass is ambiguous and the
+    /// name pass is not tried. It then selects the one ADLX display whose EDID
+    /// text contains the serial as a whole token. Two such displays, or one plus
+    /// a display whose EDID is unreadable, are ambiguous. Null when the pass does
+    /// not decide: no usable serial, or no EDID carries it.
     /// </summary>
     internal static AmdDisplaySelection? SelectBySerial(
         string displayName,
-        string? serialNumber,
-        IReadOnlyList<AdlxDisplayIdentity> adlxDisplays)
+        WindowsEndpoint requested,
+        IReadOnlyList<AdlxDisplayIdentity> adlxDisplays,
+        IReadOnlyList<WindowsEndpoint> resolvingTopology)
     {
-        if (!IsUsableSerial(serialNumber)) return null;
-        var serial = serialNumber!.Trim();
+        if (!IsUsableSerial(requested.SerialNumber)) return null;
+        var serial = requested.SerialNumber!.Trim();
+        if (resolvingTopology.Any(other => SharesSerial(other, requested, serial)))
+        {
+            return Failed(SerialPass, Ambiguous(displayName, "Another AMD display in Windows reports the same serial."));
+        }
+
         var matches = 0;
         var unknown = 0;
         int? match = null;
@@ -97,18 +106,30 @@ internal static class AmdDisplaySelector
     }
 
     /// <summary>
+    /// Another endpoint ADLX could list under the same serial: any other
+    /// AMD-vendor endpoint, whatever its physical ID, or an unknown-vendor
+    /// endpoint of another physical display. The comparison is trimmed and
+    /// case-insensitive.
+    /// </summary>
+    private static bool SharesSerial(WindowsEndpoint other, WindowsEndpoint requested, string serial) =>
+        !string.Equals(other.Id, requested.Id, StringComparison.Ordinal)
+        && string.Equals(other.SerialNumber?.Trim(), serial, StringComparison.OrdinalIgnoreCase)
+        && (other.Vendor == "amd"
+            || (other.Vendor == "unknown" && !string.Equals(other.PhysicalId, requested.PhysicalId, StringComparison.Ordinal)));
+
+    /// <summary>
     /// A name can't prove identity when more than one AMD-capable display exists,
     /// so the name pass accepts a match only in a single-AMD-display world:
     /// - ADLX lists exactly one display, and its name equals, or is contained in,
     ///   the Windows name;
     /// - the Windows enumeration that resolved the requested display, and one
-    ///   fresh enumeration, each read successfully, both show it as the only
-    ///   AMD-capable physical display (<see cref="IsSoleAmdDisplay"/>).
+    ///   fresh enumeration, each read successfully, both pass
+    ///   <see cref="IsSoleAmdDisplay"/>.
     /// No confirmed name match is not found; anything else that fails is ambiguous.
     /// </summary>
     internal static AmdDisplaySelection SelectByName(
         string displayName,
-        string physicalId,
+        WindowsEndpoint requested,
         IReadOnlyList<AdlxDisplayIdentity> adlxDisplays,
         IReadOnlyList<WindowsEndpoint> resolvingTopology,
         Func<IReadOnlyList<WindowsEndpoint>?> readCurrentTopology)
@@ -122,7 +143,7 @@ internal static class AmdDisplaySelector
         {
             return Failed(NamePass, Ambiguous(displayName, "ADLX lists more than one display, so a name match cannot identify it."));
         }
-        if (!IsSoleAmdDisplay(resolvingTopology, physicalId))
+        if (!IsSoleAmdDisplay(resolvingTopology, requested))
         {
             return Failed(NamePass, Ambiguous(displayName, "Windows listed another AMD display, so a name match cannot identify it."));
         }
@@ -131,7 +152,7 @@ internal static class AmdDisplaySelector
         {
             return Failed(NamePass, Ambiguous(displayName, "The Windows display list could not be read to confirm a name match."));
         }
-        if (!IsSoleAmdDisplay(currentTopology, physicalId))
+        if (!IsSoleAmdDisplay(currentTopology, requested))
         {
             return Failed(NamePass, Ambiguous(displayName, "Windows no longer lists it as the only AMD display, so a name match cannot identify it."));
         }
@@ -140,21 +161,38 @@ internal static class AmdDisplaySelector
     }
 
     /// <summary>
-    /// The AMD-capable endpoints, grouped by stable physical ID, are exactly the
-    /// requested display. AMD and unknown-vendor endpoints count; NVIDIA and
-    /// Intel endpoints don't. Endpoints of one panel share its physical ID.
+    /// The requested endpoint is the only AMD-capable display in the enumeration.
+    /// AMD-vendor endpoints count one by one, so the requested endpoint must be
+    /// the only one, even beside another endpoint with its physical ID: a physical
+    /// ID hashes manufacturer and serial, which two panels can share. An
+    /// unknown-vendor endpoint counts only with another physical ID, so the
+    /// requested panel's own second connector, on an adapter Windows can't name,
+    /// doesn't block. NVIDIA and Intel endpoints never count.
     /// </summary>
-    internal static bool IsSoleAmdDisplay(IReadOnlyList<WindowsEndpoint> topology, string physicalId)
+    internal static bool IsSoleAmdDisplay(IReadOnlyList<WindowsEndpoint> topology, WindowsEndpoint requested)
     {
-        var amdDisplays = AmdPhysicalDisplays(topology);
-        return amdDisplays.Count == 1 && amdDisplays.Contains(physicalId);
+        var amdEndpoints = topology.Where(endpoint => endpoint.Vendor == "amd").ToArray();
+        return amdEndpoints.Length == 1
+            && string.Equals(amdEndpoints[0].Id, requested.Id, StringComparison.Ordinal)
+            && !topology.Any(endpoint => endpoint.Vendor == "unknown"
+                && !string.Equals(endpoint.PhysicalId, requested.PhysicalId, StringComparison.Ordinal));
     }
 
-    internal static IReadOnlySet<string> AmdPhysicalDisplays(IReadOnlyList<WindowsEndpoint> topology) =>
-        topology
-            .Where(endpoint => endpoint.Vendor is "amd" or "unknown")
+    /// <summary>
+    /// For diagnostics: AMD-vendor endpoints one by one, plus unknown-vendor
+    /// physical displays that share no AMD-vendor endpoint's physical ID. A
+    /// display that passes <see cref="IsSoleAmdDisplay"/> counts 1.
+    /// </summary>
+    internal static int CountAmdCapableDisplays(IReadOnlyList<WindowsEndpoint> topology)
+    {
+        var amdEndpoints = topology.Where(endpoint => endpoint.Vendor == "amd").ToArray();
+        var amdPhysicalIds = amdEndpoints.Select(endpoint => endpoint.PhysicalId).ToHashSet(StringComparer.Ordinal);
+        return amdEndpoints.Length + topology
+            .Where(endpoint => endpoint.Vendor == "unknown" && !amdPhysicalIds.Contains(endpoint.PhysicalId))
             .Select(endpoint => endpoint.PhysicalId)
-            .ToHashSet(StringComparer.Ordinal);
+            .Distinct(StringComparer.Ordinal)
+            .Count();
+    }
 
     /// <summary>The physical-identity rule: at least four characters, not all zeros, not a placeholder.</summary>
     internal static bool IsUsableSerial(string? serialNumber) => PhysicalDisplayIdentity.IsReliableSerial(serialNumber);

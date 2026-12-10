@@ -35,18 +35,21 @@ Each ADLX operation maps the requested display to exactly one ADLX display
 before it obtains ADLX custom color (#124). Callers pass the Windows enumeration
 that resolved the display.
 
-- A usable EDID serial that occurs as a whole token in exactly one ADLX EDID
-  decides first, without reading Windows.
+- A usable EDID serial decides first, without reading Windows again. It must
+  occur as a whole token in exactly one ADLX EDID, and no other AMD-capable
+  endpoint in the resolving enumeration may report it.
 - Otherwise a name match decides only in a single-AMD-display world. ADLX must
-  list exactly one display, its name must match, and two Windows enumerations
-  must each show the requested display as the only AMD-capable physical
-  display: the resolving one, and one fresh read.
+  list exactly one display and its name must match. Two Windows enumerations,
+  the resolving one and one fresh read, must each have the requested endpoint as
+  the only AMD-vendor endpoint, and no unknown-vendor endpoint of another
+  physical display.
 - No confirmed match is `AMD_DISPLAY_NOT_FOUND`. A match that can't be confirmed
-  as unique, a multi-AMD host, or an unreadable fresh Windows read is
-  `AMD_DISPLAY_AMBIGUOUS`.
+  as unique, a serial another endpoint reports, a multi-AMD host, or an
+  unreadable fresh Windows read is `AMD_DISPLAY_AMBIGUOUS`.
 
 Either way the ADLX controls report unsupported. On a host with two or more
-AMD-capable physical displays, only displays that the serial pass identifies get
+AMD-capable displays, including USB, DisplayLink or virtual displays on an
+adapter Windows can't name, only displays that the serial pass identifies get
 ADLX controls.
 
 SDR gamma is addressed by GDI source and stays available. It applies when the

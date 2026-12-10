@@ -211,11 +211,14 @@ Windows name.
 `AMD_DISPLAY_AMBIGUOUS` (#124) means a match exists but can't be confirmed as
 unique. That covers any of these:
 
+- another AMD-capable endpoint in the resolving Windows enumeration reports the
+  requested display's usable serial;
 - the serial occurs in more than one ADLX EDID, or in one while another EDID is
   unreadable;
 - a name match decides while ADLX lists more than one display;
-- either Windows enumeration shows another AMD-capable physical display or lacks
-  the requested one;
+- either Windows enumeration lacks the requested endpoint, lists another
+  AMD-vendor endpoint, or lists an unknown-vendor endpoint of another physical
+  display;
 - the fresh Windows enumeration for a name match could not be read.
 
 In both cases the provider refuses ADLX color access for that display: it never

@@ -8,7 +8,7 @@ namespace ChromaShift.DisplayService.Tests.Providers;
 public sealed class AmdDisplaySelectorTests
 {
     private const string Requested = "display:requested";
-    private static readonly WindowsEndpoint[] OnlyRequested = [new(Requested, "amd")];
+    private static readonly WindowsEndpoint[] OnlyRequested = [Endpoint(Requested, "amd")];
 
     [Fact]
     public void SerialPassSelectsWithoutReadingWindows()
@@ -18,14 +18,14 @@ public sealed class AmdDisplaySelectorTests
             new("VG278", "Serial: JCLMQS152284\n"),
             new("VG278", "Serial: JCLMQS152285\n")
         ];
-        // Two AMD displays in Windows don't matter to the serial pass.
-        WindowsEndpoint[] twoAmdDisplays = [new(Requested, "amd"), new("display:other", "amd")];
+        // Another AMD display that doesn't report the serial doesn't matter to the serial pass.
+        WindowsEndpoint[] twoAmdDisplays = [Endpoint(Requested, "amd"), Endpoint("display:other", "amd")];
 
         Assert.Equal(0, Select("VG278", "JCLMQS152284", displays, twoAmdDisplays, NotRead));
         Assert.Equal(1, Select("VG278", " jclmqs152285 ", displays, twoAmdDisplays, NotRead));
         Assert.Equal(
             AmdDisplaySelector.SerialPass,
-            AmdDisplaySelector.Evaluate("VG278", "JCLMQS152284", Requested, displays, twoAmdDisplays, NotRead).Pass);
+            AmdDisplaySelector.Evaluate("VG278", RequestedEndpoint("JCLMQS152284"), displays, twoAmdDisplays, NotRead).Pass);
     }
 
     [Fact]
@@ -35,11 +35,11 @@ public sealed class AmdDisplaySelectorTests
         // panel shares its physical ID, whatever its vendor.
         WindowsEndpoint[] topology =
         [
-            new(Requested, "amd"),
-            new(Requested, "unknown"),
-            new(Requested, "nvidia"),
-            new("display:nvidia", "nvidia"),
-            new("display:intel", "intel")
+            Endpoint(Requested, "amd"),
+            Endpoint("display:unknown", "unknown", physicalId: Requested),
+            Endpoint("display:nvidia-same-panel", "nvidia", physicalId: Requested),
+            Endpoint("display:nvidia", "nvidia"),
+            Endpoint("display:intel", "intel")
         ];
 
         Assert.Equal(0, Select("VG278", "JCLMQS152284", [new("VG278", "")], topology, () => topology));
@@ -47,7 +47,7 @@ public sealed class AmdDisplaySelectorTests
         Assert.Equal(0, Select("Samsung Odyssey G60SD", null, [new("Odyssey G60SD", null)], OnlyRequested, () => OnlyRequested));
         Assert.Equal(
             AmdDisplaySelector.NamePass,
-            AmdDisplaySelector.Evaluate("VG278", null, Requested, [new("VG278", "")], OnlyRequested, () => OnlyRequested).Pass);
+            AmdDisplaySelector.Evaluate("VG278", RequestedEndpoint(null), [new("VG278", "")], OnlyRequested, () => OnlyRequested).Pass);
     }
 
     [Theory]
@@ -56,7 +56,7 @@ public sealed class AmdDisplaySelectorTests
     public void TwoAmdCapablePhysicalDisplaysRefuseTheNameFallback(string otherVendor)
     {
         AdlxDisplayIdentity[] onlyOneInAdlx = [new("Test display", "Serial: OTHER456")];
-        WindowsEndpoint[] twoDisplays = [new(Requested, "amd"), new("display:other", otherVendor)];
+        WindowsEndpoint[] twoDisplays = [Endpoint(Requested, "amd"), Endpoint("display:other", otherVendor)];
 
         // Another AMD-capable panel in the enumeration that resolved the display.
         AssertCode(AmdDisplaySelector.AmbiguousCode, () => Select("Test display", "FIRST123", onlyOneInAdlx, twoDisplays, NotRead));
@@ -64,12 +64,74 @@ public sealed class AmdDisplaySelectorTests
         AssertCode(AmdDisplaySelector.AmbiguousCode, () => Select("Test display", "FIRST123", onlyOneInAdlx, OnlyRequested, () => twoDisplays));
     }
 
+    [Theory]
+    [InlineData("display:b")]
+    [InlineData(Requested)]
+    public void AnotherAmdEndpointWithTheSameSerialRefusesTheSerialPassWithoutTryingTheName(string otherPhysicalId)
+    {
+        // Two panels report one serial; with one manufacturer they also share a physical ID.
+        WindowsEndpoint[] topology =
+        [
+            Endpoint(Requested, "amd", serial: "16843009"),
+            Endpoint("display:b", "amd", physicalId: otherPhysicalId, serial: " 16843009 ")
+        ];
+        // ADLX lists only the other panel; its EDID carries the serial and its name would match.
+        AdlxDisplayIdentity[] onlyTheOtherPanel = [new("Alpha 27", "Serial: 16843009")];
+
+        var selection = AmdDisplaySelector.Evaluate(
+            "Alpha 27", RequestedEndpoint("16843009"), onlyTheOtherPanel, topology, NotRead);
+
+        Assert.Null(selection.Index);
+        Assert.Equal(AmdDisplaySelector.SerialPass, selection.Pass);
+        Assert.Equal(AmdDisplaySelector.AmbiguousCode, selection.Failure!.Code);
+    }
+
+    [Fact]
+    public void AnUnknownVendorEndpointSharesTheSerialOnlyAsAnotherPhysicalDisplay()
+    {
+        AdlxDisplayIdentity[] displays = [new("Odyssey G60SD", "Serial: HNAY301023")];
+        WindowsEndpoint[] samePanel = [Endpoint(Requested, "amd"), Endpoint("display:dp", "unknown", physicalId: Requested, serial: "hnay301023")];
+        WindowsEndpoint[] otherPanel = [Endpoint(Requested, "amd"), Endpoint("display:dp", "unknown", serial: "HNAY301023")];
+        WindowsEndpoint[] nvidiaPanel = [Endpoint(Requested, "amd"), Endpoint("display:dp", "nvidia", serial: "HNAY301023")];
+
+        Assert.Equal(0, Select("Odyssey G60SD", "HNAY301023", displays, samePanel, NotRead));
+        Assert.Equal(0, Select("Odyssey G60SD", "HNAY301023", displays, nvidiaPanel, NotRead));
+        AssertCode(AmdDisplaySelector.AmbiguousCode, () => Select("Odyssey G60SD", "HNAY301023", displays, otherPanel, NotRead));
+    }
+
+    [Fact]
+    public void TwoAmdVendorEndpointsWithOnePhysicalIdRefuseTheNameFallback()
+    {
+        // A physical ID hashes manufacturer and serial, which two panels can share.
+        AdlxDisplayIdentity[] onlyOneInAdlx = [new("XG2402", "00FFFFFFFFFFFF00")];
+        WindowsEndpoint[] twoEndpoints = [Endpoint(Requested, "amd"), Endpoint("display:b", "amd", physicalId: Requested)];
+
+        AssertCode(AmdDisplaySelector.AmbiguousCode, () => Select("XG2402 Pro", null, onlyOneInAdlx, twoEndpoints, NotRead));
+        AssertCode(AmdDisplaySelector.AmbiguousCode, () => Select("XG2402 Pro", null, onlyOneInAdlx, OnlyRequested, () => twoEndpoints));
+        Assert.Equal(2, AmdDisplaySelector.CountAmdCapableDisplays(twoEndpoints));
+    }
+
+    [Fact]
+    public void TheG60sdEndpointsCountAsOneAmdCapableDisplay()
+    {
+        WindowsEndpoint[] topology =
+        [
+            Endpoint(Requested, "amd"),
+            Endpoint("display:dp", "unknown", physicalId: Requested),
+            Endpoint("display:vg278", "nvidia")
+        ];
+
+        Assert.Equal(1, AmdDisplaySelector.CountAmdCapableDisplays(topology));
+        Assert.True(AmdDisplaySelector.IsSoleAmdDisplay(topology, RequestedEndpoint("HNAY301023")));
+        Assert.Equal(2, AmdDisplaySelector.CountAmdCapableDisplays([.. topology, Endpoint("display:usb", "unknown")]));
+    }
+
     [Fact]
     public void NameFallbackRefusesWhenTheRequestedDisplayIsMissingOrWindowsIsUnreadable()
     {
         AdlxDisplayIdentity[] displays = [new("VG278", "")];
-        WindowsEndpoint[] someoneElse = [new("display:other", "amd")];
-        WindowsEndpoint[] noAmdDisplay = [new(Requested, "nvidia")];
+        WindowsEndpoint[] someoneElse = [Endpoint("display:other", "amd")];
+        WindowsEndpoint[] noAmdDisplay = [Endpoint(Requested, "nvidia")];
 
         AssertCode(AmdDisplaySelector.AmbiguousCode, () => Select("VG278", null, displays, someoneElse, NotRead));
         AssertCode(AmdDisplaySelector.AmbiguousCode, () => Select("VG278", null, displays, OnlyRequested, () => someoneElse));
@@ -162,7 +224,7 @@ public sealed class AmdDisplaySelectorTests
             new("VG278", "XJCLMQS152284"),
             new(null, null)
         ];
-        var selection = AmdDisplaySelector.Evaluate(display.Name, display.SerialNumber, Requested, displays, OnlyRequested, NotRead);
+        var selection = AmdDisplaySelector.Evaluate(display.Name, RequestedEndpoint(display.SerialNumber), displays, OnlyRequested, NotRead);
 
         var entry = AmdDisplaySelectionLog.Create(display, displays, new(1, "notRead", null), selection);
 
@@ -206,7 +268,7 @@ public sealed class AmdDisplaySelectorTests
             display,
             displays,
             new(1, "notRead", null),
-            AmdDisplaySelector.Evaluate(display.Name, display.SerialNumber, Requested, displays, OnlyRequested, NotRead)));
+            AmdDisplaySelector.Evaluate(display.Name, RequestedEndpoint(display.SerialNumber), displays, OnlyRequested, NotRead)));
 
         Assert.Equal(Signature(forward), Signature(reversed));
         Assert.NotEqual(Signature(forward), Signature([forward[0]]));
@@ -218,7 +280,14 @@ public sealed class AmdDisplaySelectorTests
         IReadOnlyList<AdlxDisplayIdentity> displays,
         IReadOnlyList<WindowsEndpoint> resolvingTopology,
         Func<IReadOnlyList<WindowsEndpoint>?> readCurrentTopology) =>
-        AmdDisplaySelector.Select(displayName, serialNumber, Requested, displays, resolvingTopology, readCurrentTopology);
+        AmdDisplaySelector.Select(displayName, RequestedEndpoint(serialNumber), displays, resolvingTopology, readCurrentTopology);
+
+    /// <summary>The requested display's endpoint; its endpoint ID is also its physical ID.</summary>
+    private static WindowsEndpoint RequestedEndpoint(string? serialNumber) => new(Requested, Requested, "amd", serialNumber);
+
+    /// <summary>A Windows endpoint; its physical ID is its endpoint ID unless given.</summary>
+    private static WindowsEndpoint Endpoint(string id, string vendor, string? physicalId = null, string? serial = null) =>
+        new(id, physicalId ?? id, vendor, serial);
 
     /// <summary>Fails the test if the selector reads Windows again.</summary>
     private static IReadOnlyList<WindowsEndpoint>? NotRead() =>
