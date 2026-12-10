@@ -73,6 +73,13 @@ class FakeRuntimeNativeClient extends FakeNativeDisplayPort {
     this.eventHandler!({ event: 'foregroundApplicationChanged', data: { application } })
   }
 
+  /** Processes without an application window, such as an app that closed. */
+  public readonly windowlessPids = new Set<number>()
+
+  public async isApplicationWindowPresent(pid: number): Promise<boolean> {
+    return !this.windowlessPids.has(pid)
+  }
+
   public emitExit(): void {
     for (const handler of this.exitHandlers) handler()
   }
@@ -2925,6 +2932,140 @@ describe('native recovery while paused with a shell surface focused', () => {
         kind: 'profile',
         profileId: 'game'
       })
+    } finally {
+      h.runtime.dispose()
+      vi.unstubAllEnvs()
+    }
+  })
+})
+
+// #135: the runtime asks the helper whether the remembered app still has a window.
+describe('closed remembered app with a shell surface focused', () => {
+  const systemRoot = 'D:\\Windows'
+  const taskbar: ForegroundApplication = {
+    pid: 7,
+    executable: 'explorer.exe',
+    path: `${systemRoot}\\Explorer.EXE`,
+    title: '',
+    monitorDeviceName: null,
+    windowClass: 'Shell_TrayWnd'
+  }
+  const game: ForegroundApplication = {
+    pid: 42,
+    executable: 'game.exe',
+    path: 'E:\\Games\\game.exe',
+    title: 'Game',
+    monitorDeviceName: null
+  }
+
+  it('applies Default when the game closed and the taskbar takes the foreground', async () => {
+    vi.stubEnv('SystemRoot', systemRoot)
+    const h = await createHarness({}, { profiles: [reorderProfile('game')] })
+    try {
+      await h.runtime.start()
+      h.client.emitForegroundApplication(game)
+      await vi.waitFor(() =>
+        expect(h.intent().intendedTarget).toEqual({ kind: 'profile', profileId: 'game' })
+      )
+      h.client.windowlessPids.add(game.pid)
+      h.client.emitForegroundApplication(taskbar)
+      await vi.waitFor(() =>
+        expect(h.intent().intendedTarget).toEqual({ kind: 'profile', profileId: 'default' })
+      )
+      expect(h.logger.has('RememberedApplicationCleared')).toBe(true)
+    } finally {
+      h.runtime.dispose()
+      vi.unstubAllEnvs()
+    }
+  })
+
+  it('resumes on Default when the game closed during a Paused helper recovery', async () => {
+    vi.stubEnv('SystemRoot', systemRoot)
+    const h = await createHarness({}, { profiles: [reorderProfile('game')] })
+    try {
+      await h.runtime.start()
+      h.client.emitForegroundApplication(game)
+      await vi.waitFor(() =>
+        expect(h.intent().intendedTarget).toEqual({ kind: 'profile', profileId: 'game' })
+      )
+      await h.runtime.productController!.controlChromaShift('pause')
+      h.client.foregroundApplication = taskbar
+      h.client.windowlessPids.add(game.pid)
+      h.client.emitExit()
+      await vi.waitFor(() => expect(h.logger.has('NativeServiceRecovered')).toBe(true), {
+        timeout: 3_000
+      })
+      await h.runtime.productController!.controlChromaShift('resume')
+      expect((await h.runtime.productController!.getState()).activation.currentTarget).toEqual({
+        kind: 'profile',
+        profileId: 'default'
+      })
+    } finally {
+      h.runtime.dispose()
+      vi.unstubAllEnvs()
+    }
+  })
+
+  it('ends recovery when the replacement exits during its check after writing', async () => {
+    vi.stubEnv('SystemRoot', systemRoot)
+    const h = await createHarness({}, { profiles: [reorderProfile('game')] })
+    try {
+      await h.runtime.start()
+      const start = vi.spyOn(h.client, 'start')
+      const apply = h.client.applyDisplaySettings.bind(h.client)
+      vi.spyOn(h.client, 'applyDisplaySettings').mockImplementation(async (displayId, settings) => {
+        h.client.potentialBaselineDisplayIds.push(displayId)
+        return apply(displayId, settings)
+      })
+      h.client.foregroundApplication = game
+      h.client.emitExit()
+      // While recovery waits, the game takes focus and hands it to the taskbar.
+      h.client.emitForegroundApplication(game)
+      h.client.emitForegroundApplication(taskbar)
+      h.client.isApplicationWindowPresent = () => {
+        h.client.emitExit()
+        return Promise.reject(new Error('DisplayService exited (code=1, signal=null)'))
+      }
+
+      await vi.waitFor(() => expect(h.logger.has('NativeServiceRecoveryTerminated')).toBe(true), {
+        timeout: 3_000
+      })
+      expect(h.client.potentialBaselineDisplayIds.length).toBeGreaterThan(0)
+      expect(start).toHaveBeenCalledTimes(1)
+      expect(h.logger.has('NativeServiceRecovered')).toBe(false)
+    } finally {
+      h.runtime.dispose()
+      vi.unstubAllEnvs()
+    }
+  })
+
+  it('stays Safety blocked when the helper exits while Resume checks the game', async () => {
+    vi.stubEnv('SystemRoot', systemRoot)
+    const h = await createHarness({}, { profiles: [reorderProfile('game')] })
+    try {
+      await h.runtime.start()
+      h.client.emitForegroundApplication(game)
+      await vi.waitFor(() =>
+        expect(h.intent().intendedTarget).toEqual({ kind: 'profile', profileId: 'game' })
+      )
+      await h.runtime.productController!.controlChromaShift('pause')
+      h.client.foregroundApplication = taskbar
+      let fail: (error: Error) => void = () => undefined
+      let asked = false
+      h.client.isApplicationWindowPresent = () =>
+        new Promise<boolean>((_, reject) => {
+          asked = true
+          fail = reject
+        })
+      const resuming = h.runtime.productController!.controlChromaShift('resume')
+      await vi.waitFor(() => expect(asked).toBe(true))
+      // The real client rejects pending requests in the same turn it emits exit.
+      h.client.emitExit()
+      fail(new Error('DisplayService exited (code=1, signal=null)'))
+
+      await expect(resuming).rejects.toThrow('Retry to resume')
+      expect(h.intent().chromaShiftStatus).toBe('safetyBlocked')
+      expect(h.intent().pendingControlOperation).toBe('resume')
     } finally {
       h.runtime.dispose()
       vi.unstubAllEnvs()

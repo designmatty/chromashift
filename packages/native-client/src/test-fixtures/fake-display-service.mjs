@@ -65,6 +65,10 @@ lines.on('line', (line) => {
       heartbeatCount += 1
       succeed(request.id, { receivedAtUtc: new Date().toISOString() })
       break
+    case 'foreground.windowPresent':
+      if (request.params?.pid === 404) succeed(request.id, {})
+      else succeed(request.id, { present: request.params?.pid === 42 })
+      break
     case 'test.heartbeat-count':
       succeed(request.id, { heartbeatCount })
       break

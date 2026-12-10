@@ -81,6 +81,19 @@ internal sealed class CommandProcessor(
                     ["application"] = NativeJson.ToNode(foregroundApplications.GetCurrent())
                 });
                 break;
+            case "foreground.windowPresent":
+                {
+                    var processId = GetParameters<ForegroundWindowPresentRequest>(request).Pid;
+                    if (processId == 0)
+                    {
+                        throw new DisplayOperationException("INVALID_REQUEST", "foreground.windowPresent requires a positive pid.");
+                    }
+                    await protocol.WriteSuccessAsync(request.Id!, new JsonObject
+                    {
+                        ["present"] = foregroundApplications.HasApplicationWindow(processId)
+                    });
+                    break;
+                }
             case "applications.list":
                 await protocol.WriteSuccessAsync(request.Id!, new JsonObject
                 {

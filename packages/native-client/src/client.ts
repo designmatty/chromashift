@@ -15,6 +15,8 @@ import {
   displayStateSchema,
   foregroundCurrentResultSchema,
   foregroundApplicationsResultSchema,
+  foregroundWindowPresentRequestSchema,
+  foregroundWindowPresentResultSchema,
   displayListResultSchema,
   displayCapabilitiesResultSchema,
   displayTopologyRefreshResultSchema,
@@ -200,6 +202,14 @@ export class NativeClient extends EventEmitter<NativeClientEvents> {
 
   async getForegroundApplication(): Promise<ForegroundApplication | null> {
     return foregroundCurrentResultSchema.parse(await this.request('foreground.current')).application
+  }
+
+  /** Whether the process still has a visible, unowned, uncloaked top-level window. */
+  async isApplicationWindowPresent(pid: number): Promise<boolean> {
+    const params = foregroundWindowPresentRequestSchema.parse({ pid })
+    return foregroundWindowPresentResultSchema.parse(
+      await this.request('foreground.windowPresent', params)
+    ).present
   }
 
   async getVisibleApplications(): Promise<ForegroundApplication[]> {

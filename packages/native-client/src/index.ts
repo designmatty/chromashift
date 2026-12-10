@@ -24,6 +24,8 @@ export {
   foregroundApplicationSchema,
   foregroundCurrentResultSchema,
   foregroundApplicationsResultSchema,
+  foregroundWindowPresentRequestSchema,
+  foregroundWindowPresentResultSchema,
   displayAdapterSchema,
   displayListResultSchema,
   displaySchema,

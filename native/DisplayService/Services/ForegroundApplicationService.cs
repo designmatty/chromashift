@@ -25,12 +25,10 @@ internal sealed class ForegroundApplicationService
     {
         var applications = new List<ForegroundApplication>();
         var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var shellWindow = GetShellWindow();
+        var probe = new Win32TopLevelWindowProbe(GetShellWindow());
         _ = EnumWindows((window, _) =>
         {
-            if (window == shellWindow || !IsWindowVisible(window) ||
-                GetWindow(window, GetWindowOwner) != IntPtr.Zero || IsToolWindow(window) ||
-                IsCloaked(window))
+            if (!ApplicationWindowFilter.IsApplicationWindow(probe, window))
             {
                 return true;
             }
@@ -46,6 +44,46 @@ internal sealed class ForegroundApplicationService
             return true;
         }, IntPtr.Zero);
         return applications;
+    }
+
+    /// <summary>
+    /// Whether the process still has a window that <see cref="ListVisible"/> would
+    /// consider, regardless of whether its path or title can be read. A minimized
+    /// window counts; a process running only in the tray does not.
+    /// </summary>
+    internal bool HasApplicationWindow(uint processId)
+    {
+        var windows = new List<IntPtr>();
+        // The callback never stops early, so false means enumeration failed.
+        var enumerated = EnumWindows((window, _) =>
+        {
+            windows.Add(window);
+            return true;
+        }, IntPtr.Zero);
+        ApplicationWindowFilter.EnsureEnumerated(enumerated, Marshal.GetLastWin32Error());
+        return ApplicationWindowFilter.HasApplicationWindow(
+            new Win32TopLevelWindowProbe(GetShellWindow()),
+            windows,
+            processId);
+    }
+
+    private sealed class Win32TopLevelWindowProbe(IntPtr shellWindow) : ITopLevelWindowProbe
+    {
+        public bool IsShellWindow(IntPtr window) => window == shellWindow;
+
+        public bool IsVisible(IntPtr window) => IsWindowVisible(window);
+
+        public bool HasOwner(IntPtr window) => GetWindow(window, GetWindowOwner) != IntPtr.Zero;
+
+        public bool IsToolWindow(IntPtr window) => ForegroundApplicationService.IsToolWindow(window);
+
+        public bool IsCloaked(IntPtr window) => ForegroundApplicationService.IsCloaked(window);
+
+        public uint GetProcessId(IntPtr window)
+        {
+            _ = GetWindowThreadProcessId(window, out var processId);
+            return processId;
+        }
     }
 
     private static bool IsToolWindow(IntPtr window) =>
@@ -166,7 +204,7 @@ internal sealed class ForegroundApplicationService
 
     private delegate bool EnumWindowsCallback(IntPtr window, IntPtr parameter);
 
-    [DllImport("user32.dll")]
+    [DllImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool EnumWindows(EnumWindowsCallback callback, IntPtr parameter);
 

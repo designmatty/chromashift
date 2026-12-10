@@ -47,6 +47,12 @@ export const displayRequestSchema = z
   })
   .strict()
 
+export const foregroundWindowPresentRequestSchema = z
+  .object({
+    pid: z.number().int().positive()
+  })
+  .strict()
+
 export const displayApplyRequestSchema = z
   .object({
     displayId: displayIdSchema,
@@ -138,6 +144,10 @@ export const foregroundApplicationSchema = z.object({
 export const foregroundCurrentResultSchema = z.object({
   // With no foreground window the helper's null is omitted and the result is `{}`.
   application: foregroundApplicationSchema.nullable().default(null)
+})
+
+export const foregroundWindowPresentResultSchema = z.object({
+  present: z.boolean()
 })
 
 export const foregroundApplicationsResultSchema = z.object({

@@ -118,6 +118,9 @@ Electron main composes that domain layer with the native client. It stores
 configuration atomically at `profiles.json` under Electron's user-data directory
 and validates the complete document before automatic activation is enabled.
 Foreground events received during startup are buffered until validation finishes.
+ChromaShift's own windows and Windows shell surfaces keep the remembered
+foreground application only while its process still has a window, checked
+through the helper's `foreground.windowPresent`; see `docs/core-domain.md`.
 Invalid persisted data disables automation explicitly rather than silently
 replacing the user's configuration.
 
@@ -553,7 +556,9 @@ that ownership through a final validated protocol event, after which bounded
 backoff may start a new helper, repeat the health handshake, refresh topology,
 and resume activation. If a helper disappears while baseline ownership is still
 possible, recovery stops and surfaces a terminal error: a new helper must never
-capture already modified output as baseline.
+capture already modified output as baseline. Recovery repeats that ownership check
+before every replacement, including a retry after a replacement that wrote and
+then exited.
 
 Renderer recovery is separately bounded per app and mini-panel surface for
 `crashed`, `oom`, and `abnormal-exit` states. Only a surface that was visible is
