@@ -255,6 +255,5 @@ Milestones 1 through 8 are shipped. The repository is public, and the signed
 Work toward the first stable release is tracked in the GitHub `1.0` milestone.
 #65 is closed but still holds earlier product-owner approvals.
 
-Sleep, lock, refresh-rate, primary-display, and driver-reset recovery is tracked
-in #132. AMD, mixed-GPU, clean-VM, and SmartScreen studies remain issue-driven
-follow-up work.
+Additional sleep, lock, driver-reset, AMD, mixed-GPU, clean-VM, and SmartScreen
+studies are issue-driven follow-up work.
