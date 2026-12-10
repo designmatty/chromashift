@@ -125,8 +125,16 @@ app is logged as `RememberedApplicationCleared`. Because a closing app can yield
 focus before its last window hides, a present answer gets one follow-up check
 after 500 ms, outside the activation queue. A newer foreground event, a display
 transition, a helper exit, Preview beginning or ending, a confirmed quit, or
-disposal cancels it. From a confirmed quit until the user keeps ChromaShift
-running after a failed restore, ignored handoffs start no check.
+disposal cancels it. A follow-up that comes due while activation is still
+starting runs once startup finishes, unless one of those has superseded it.
+
+From a confirmed quit until the user keeps ChromaShift running after a failed
+restore, ignored handoffs start no check, and the activation queue refuses
+foreground-driven work at admission: foreground events, presence results, and
+startup or recovery-start activations. A refused activation writes nothing and
+changes no deduplication; it is logged once as `ForegroundActivationRefused`.
+Work admitted before the quit still drains, and shutdown, retry, and emergency
+restoration still run. Disposal refuses the same work permanently.
 
 Startup after a helper restart, suspended startup, and Resume apply the same
 check when their foreground snapshot is ignored. Ignored events that arrive

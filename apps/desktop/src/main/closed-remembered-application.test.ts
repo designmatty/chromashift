@@ -504,7 +504,7 @@ describe('follow-up check after an ignored handoff', () => {
   it.each<[string, (h: Harness) => Promise<unknown>, string]>([
     ['a newer application', (h) => h.automatic.handleNativeEvent(foreground(gameB)), 'game-b'],
     ['Preview beginning', (h) => h.automatic.beginPreview(), 'game-a'],
-    ['shutdown', async (h) => h.automatic.holdPresenceChecks(), 'game-a'],
+    ['shutdown', async (h) => h.automatic.holdForegroundWork(), 'game-a'],
     ['disposal', async (h) => h.automatic.dispose(), 'game-a']
   ])('drops an in-flight follow-up answer after %s', async (_, supersede, expected) => {
     const h = await focusedGameA()
@@ -527,7 +527,7 @@ describe('follow-up check after an ignored handoff', () => {
   })
 
   it.each<[string, (h: Harness) => void]>([
-    ['shutdown', (h) => h.automatic.holdPresenceChecks()],
+    ['shutdown', (h) => h.automatic.holdForegroundWork()],
     ['disposal', (h) => h.automatic.dispose()]
   ])('never runs a follow-up scheduled before %s', async (_, stop) => {
     const h = await focusedGameA()
@@ -548,8 +548,8 @@ describe('follow-up check after an ignored handoff', () => {
 
   it('checks normally again after a held shutdown is released', async () => {
     const h = await focusedGameA()
-    h.automatic.holdPresenceChecks()
-    h.automatic.releasePresenceChecks()
+    h.automatic.holdForegroundWork()
+    h.automatic.releaseForegroundWork()
     h.windowless.add(gameA.pid)
 
     await h.automatic.handleNativeEvent(foreground(taskbar))
@@ -798,5 +798,122 @@ describe('buffered handoff follow-up and newer buffered work', () => {
     expect(h.automatic.state.currentTarget).toEqual(target('game-c'))
     await vi.advanceTimersByTimeAsync(IGNORED_HANDOFF_RECHECK_MS)
     expect(h.presenceChecks).toEqual([gameB.pid])
+  })
+})
+
+// Second re-review of PR #137, finding 3: a slow startup must not consume the
+// only follow-up, and a confirmed quit refuses foreground-driven activation.
+describe('follow-up during a slow startup', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  async function slowRestart(h: Harness): Promise<{
+    starting: Promise<unknown>
+    release: () => void
+  }> {
+    await h.automatic.handleNativeServiceExit()
+    let release: () => void = () => undefined
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const getDisplays = h.native.getDisplays.bind(h.native)
+    vi.spyOn(h.native, 'getDisplays').mockImplementationOnce(async () => {
+      await held
+      return getDisplays()
+    })
+    // A is still visible when the taskbar snapshot is checked.
+    const starting = h.automatic.start(taskbar)
+    await settle()
+    expect(h.presenceChecks).toEqual([gameA.pid])
+    return { starting, release }
+  }
+
+  it('runs the follow-up once startup finishes when it came due during the initial apply', async () => {
+    const h = await focusedGameA()
+    const { starting, release } = await slowRestart(h)
+
+    await vi.advanceTimersByTimeAsync(IGNORED_HANDOFF_RECHECK_MS)
+    expect(h.presenceChecks).toEqual([gameA.pid])
+    h.windowless.add(gameA.pid)
+    release()
+    await starting
+    await settle()
+    await h.automatic.waitForIdle()
+
+    expect(h.presenceChecks).toEqual([gameA.pid, gameA.pid])
+    expect(h.automatic.state.currentTarget).toEqual(target('default'))
+  })
+
+  it.each<[string, (h: Harness) => Promise<unknown>]>([
+    ['a newer application', (h) => h.automatic.handleNativeEvent(foreground(gameB))],
+    [
+      'a display transition',
+      // Its drain waits for the held startup apply, so only start it here.
+      async (h) => void h.automatic.beginSystemTransition()
+    ],
+    ['a confirmed quit', async (h) => h.automatic.holdForegroundWork()]
+  ])('drops a deferred follow-up superseded by %s', async (_, supersede) => {
+    const h = await focusedGameA()
+    const { starting, release } = await slowRestart(h)
+
+    await vi.advanceTimersByTimeAsync(IGNORED_HANDOFF_RECHECK_MS)
+    h.setPresence(() => Promise.resolve(true))
+    await supersede(h)
+    const checks = h.presenceChecks.length
+    h.windowless.add(gameA.pid)
+    h.setPresence((pid) => Promise.resolve(!h.windowless.has(pid)))
+    release()
+    await starting
+    await settle()
+
+    expect(h.presenceChecks).toHaveLength(checks)
+    expect(h.logger.named('RememberedApplicationCleared')).toEqual([])
+  })
+})
+
+describe('foreground-driven activation after a confirmed quit', () => {
+  it('refuses a foreground event without writing, then admits one after release', async () => {
+    const h = await focusedGameA()
+    h.automatic.holdForegroundWork()
+    const calls = h.native.calls.length
+
+    await h.automatic.handleNativeEvent(foreground(gameB))
+    expect(h.native.calls).toHaveLength(calls)
+    expect(h.automatic.state.currentTarget).toEqual(target('game-a'))
+    expect(h.logger.named('ForegroundActivationRefused')).toEqual([
+      expect.objectContaining({ origin: 'foreground', reason: 'quitConfirmed' })
+    ])
+
+    h.automatic.releaseForegroundWork()
+    await h.automatic.handleNativeEvent(foreground(gameB))
+    expect(h.automatic.state.currentTarget).toEqual(target('game-b'))
+  })
+
+  it('still restores Original settings while foreground work is held', async () => {
+    const h = await focusedGameA()
+    h.automatic.holdForegroundWork()
+
+    const outcome = await h.automatic.restoreBaseline()
+
+    expect(outcome.status).toBe('activated')
+    expect(h.automatic.state.currentTarget).toEqual({ kind: 'baseline' })
+  })
+
+  it('never re-admits foreground work after disposal', async () => {
+    const h = await focusedGameA()
+    h.automatic.dispose()
+    h.automatic.releaseForegroundWork()
+    const calls = h.native.calls.length
+
+    await h.automatic.handleNativeEvent(foreground(gameB))
+
+    expect(h.native.calls).toHaveLength(calls)
+    expect(h.logger.named('ForegroundActivationRefused')).toEqual([
+      expect.objectContaining({ reason: 'disposed' })
+    ])
   })
 })

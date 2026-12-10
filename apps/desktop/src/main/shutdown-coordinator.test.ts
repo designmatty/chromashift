@@ -138,8 +138,8 @@ describe('ShutdownCoordinator', () => {
           order.push('idle')
           return Promise.resolve()
         },
-        holdForegroundChecks: () => order.push('hold'),
-        releaseForegroundChecks: () => order.push('release')
+        holdForegroundWork: () => order.push('hold'),
+        releaseForegroundWork: () => order.push('release')
       },
       { running: true, stop },
       { exit: () => order.push('exit') },
@@ -156,8 +156,8 @@ describe('ShutdownCoordinator', () => {
     const coordinator = new ShutdownCoordinator(
       {
         waitForIdle: () => Promise.resolve(),
-        holdForegroundChecks: () => order.push('hold'),
-        releaseForegroundChecks: () => order.push('release')
+        holdForegroundWork: () => order.push('hold'),
+        releaseForegroundWork: () => order.push('release')
       },
       { running: true, stop: () => Promise.reject(new Error('display disconnected')) },
       { exit: vi.fn() },
@@ -172,7 +172,7 @@ describe('ShutdownCoordinator', () => {
   it('never holds foreground checks when the quit is cancelled while preparing', async () => {
     const hold = vi.fn()
     const coordinator = new ShutdownCoordinator(
-      { waitForIdle: () => Promise.resolve(), holdForegroundChecks: hold },
+      { waitForIdle: () => Promise.resolve(), holdForegroundWork: hold },
       { running: true, stop: vi.fn() },
       { exit: vi.fn() },
       { show: vi.fn(), showError: vi.fn() },

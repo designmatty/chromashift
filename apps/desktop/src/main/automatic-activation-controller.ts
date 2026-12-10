@@ -50,14 +50,19 @@ export class AutomaticActivationController {
   #systemTransitioning = false
   #writesSuspended = false
   // Incremented when the helper exits, a display transition begins, or shutdown
-  // holds presence checks. An answer that spans one belongs to superseded work.
+  // holds foreground work. An answer that spans one belongs to superseded work.
   #helperGeneration = 0
   #transitionGeneration = 0
   #shutdownGeneration = 0
-  // Shutdown or disposal: ignored handoffs start no presence check or recheck.
-  #presenceChecksHeld = false
+  // A confirmed quit or disposal: no presence check starts, and the activation
+  // queue admits no foreground-driven work. Disposal never releases it.
+  #foregroundWorkHeld = false
+  #disposed = false
+  #foregroundRefusalLogged = false
   #recheckTimer: ReturnType<typeof setTimeout> | undefined
   #recheckGeneration = 0
+  // A follow-up that came due while activation was starting, by recheck generation.
+  #deferredRecheck: number | undefined
 
   public constructor(
     private readonly repository: ProfileRepository,
@@ -146,6 +151,7 @@ export class AutomaticActivationController {
         eventName: 'AutomaticActivationEnabled'
       })
       this.#emitState()
+      this.#runDeferredRecheck()
       return outcome
     } catch (error) {
       this.#pendingApplications.length = 0
@@ -204,6 +210,7 @@ export class AutomaticActivationController {
       mode: this.#mode,
       intendedTarget: this.#currentTarget
     })
+    this.#runDeferredRecheck()
   }
 
   public handleNativeEvent(event: NativeEvent): Promise<CompletedActivationOutcome | void> {
@@ -253,7 +260,7 @@ export class AutomaticActivationController {
    * the same way a non-ignored event would.
    */
   async #handleIgnoredForeground(recheck = false): Promise<CompletedActivationOutcome | void> {
-    if (!this.#enabled || this.#presenceChecksHeld || this.#currentApplication === null) return
+    if (!this.#enabled || this.#foregroundWorkHeld || this.#currentApplication === null) return
     const recheckGeneration = this.#recheckGeneration
     let result: PresenceResult
     try {
@@ -305,17 +312,35 @@ export class AutomaticActivationController {
     this.#recheckTimer = setTimeout(() => {
       this.#recheckTimer = undefined
       if (generation !== this.#recheckGeneration) return
-      void this.#handleIgnoredForeground(true).catch((error: unknown) => {
-        this.logger.write({
-          level: 'error',
-          eventName: 'AutomaticActivationEventFailed',
-          ...describeError(error)
-        })
-      })
+      // A slow startup must not consume the only follow-up; run it once ready.
+      if (!this.#enabled) this.#deferredRecheck = generation
+      else this.#runRecheck()
     }, IGNORED_HANDOFF_RECHECK_MS)
   }
 
+  /**
+   * Runs a follow-up that came due during startup, if nothing has superseded it
+   * since: any foreground event, transition, helper exit, Preview change or hold
+   * advances the recheck generation.
+   */
+  #runDeferredRecheck(): void {
+    const deferred = this.#deferredRecheck
+    this.#deferredRecheck = undefined
+    if (deferred === this.#recheckGeneration && !this.#foregroundWorkHeld) this.#runRecheck()
+  }
+
+  #runRecheck(): void {
+    void this.#handleIgnoredForeground(true).catch((error: unknown) => {
+      this.logger.write({
+        level: 'error',
+        eventName: 'AutomaticActivationEventFailed',
+        ...describeError(error)
+      })
+    })
+  }
+
   #cancelRecheck(): void {
+    this.#deferredRecheck = undefined
     this.#recheckGeneration += 1
     if (this.#recheckTimer === undefined) return
     clearTimeout(this.#recheckTimer)
@@ -586,24 +611,27 @@ export class AutomaticActivationController {
   }
 
   /**
-   * Called before shutdown drains the activation queue: cancels a scheduled
-   * recheck, supersedes any in-flight check, and starts no new one until
-   * released, so nothing enqueues a write behind the drain or after a failed
-   * restore.
+   * Called once a quit is confirmed, before shutdown drains the activation
+   * queue. Cancels a scheduled recheck, supersedes any in-flight check, starts
+   * no new one, and refuses foreground-driven activations at queue admission,
+   * so nothing writes behind the drain or after a failed restore. Work already
+   * admitted still drains. Restoration paths are not foreground-driven.
    */
-  public holdPresenceChecks(): void {
+  public holdForegroundWork(): void {
     this.#shutdownGeneration += 1
     this.#cancelRecheck()
-    this.#presenceChecksHeld = true
+    this.#foregroundWorkHeld = true
+    this.#foregroundRefusalLogged = false
   }
 
   /** The user kept ChromaShift running after shutdown could not finish. */
-  public releasePresenceChecks(): void {
-    this.#presenceChecksHeld = false
+  public releaseForegroundWork(): void {
+    if (!this.#disposed) this.#foregroundWorkHeld = false
   }
 
   public dispose(): void {
-    this.holdPresenceChecks()
+    this.holdForegroundWork()
+    this.#disposed = true
   }
 
   public async handleNativeServiceExit(): Promise<void> {
@@ -647,6 +675,26 @@ export class AutomaticActivationController {
     recovery = false,
     select?: () => void
   ): Promise<CompletedActivationOutcome> {
+    if (this.#foregroundWorkHeld && isForegroundDriven(context)) {
+      // Refused at admission: no write, no deduplication or target update.
+      if (!this.#foregroundRefusalLogged) {
+        this.#foregroundRefusalLogged = true
+        this.logger.write({
+          level: 'information',
+          eventName: 'ForegroundActivationRefused',
+          origin: context.origin,
+          reason: this.#disposed ? 'disposed' : 'quitConfirmed'
+        })
+      }
+      return {
+        status: 'skipped',
+        resolution: null,
+        failures: [],
+        deferredDisplayIds: [],
+        source: context.source,
+        origin: context.origin
+      }
+    }
     // Resolve mode in the same queue entry that validates and commits a selection.
     // Later foreground entries then observe that selection, not the preceding mode.
     const outcome = await this.coordinator.activate(this.#currentApplication, () => this.#mode, {
@@ -716,6 +764,14 @@ export class SupersededPresenceCheckError extends Error {
     )
     this.name = 'SupersededPresenceCheckError'
   }
+}
+
+// Foreground events, presence results, and startup or recovery-start activations.
+function isForegroundDriven(context: ActivationContext): boolean {
+  return (
+    context.source === 'automatic' &&
+    (context.origin === 'foreground' || context.origin === 'startup')
+  )
 }
 
 // Native snapshots and events carry a pid; core callers may provide only matching fields.

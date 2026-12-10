@@ -342,8 +342,8 @@ export class ProductRuntime {
           await this.#previewController?.waitForIdle()
           await automaticActivation.waitForIdle()
         },
-        holdForegroundChecks: () => automaticActivation.holdPresenceChecks(),
-        releaseForegroundChecks: () => automaticActivation.releasePresenceChecks()
+        holdForegroundWork: () => automaticActivation.holdForegroundWork(),
+        releaseForegroundWork: () => automaticActivation.releaseForegroundWork()
       },
       nativeClient,
       system.application,

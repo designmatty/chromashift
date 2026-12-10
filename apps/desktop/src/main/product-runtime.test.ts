@@ -3038,6 +3038,103 @@ describe('closed remembered app with a shell surface focused', () => {
     }
   )
 
+  // Second re-review of PR #137, finding 1: nothing foreground-driven is admitted
+  // behind the shutdown drain, including a pending recovery startup check.
+  it.each(['exit', 'dispose'] as const)(
+    'writes no Default from a recovery startup check answered after %s',
+    async (stop) => {
+      vi.stubEnv('SystemRoot', systemRoot)
+      const h = await createHarness({}, { profiles: [reorderProfile('game')] })
+      try {
+        await h.runtime.start()
+        h.client.emitForegroundApplication(game)
+        await vi.waitFor(() =>
+          expect(h.intent().intendedTarget).toEqual({ kind: 'profile', profileId: 'game' })
+        )
+        let answer: (present: boolean) => void = () => undefined
+        let asked = false
+        h.client.isApplicationWindowPresent = () =>
+          new Promise<boolean>((resolve) => {
+            asked = true
+            answer = resolve
+          })
+        h.client.foregroundApplication = game
+        h.client.emitExit()
+        // The replacement applies the game, then checks the buffered taskbar handoff.
+        h.client.emitForegroundApplication(game)
+        h.client.emitForegroundApplication(taskbar)
+        let failRestore: (error: Error) => void = () => undefined
+        vi.spyOn(h.client, 'stop').mockImplementation(
+          () =>
+            new Promise<void>((_, reject) => {
+              failRestore = reject
+            })
+        )
+        // The replacement has applied the startup profile and is checking the handoff.
+        await vi.waitFor(() => expect(asked).toBe(true), { timeout: 3_000 })
+        const applies = () =>
+          h.client.calls.filter((call) => call.operation === 'apply').length
+        let shutdown: Promise<boolean> | undefined
+        if (stop === 'exit') {
+          shutdown = h.runtime.shutdownCoordinator!.request('tray')
+          await vi.waitFor(() => expect(h.client.stop).toHaveBeenCalled())
+        } else {
+          h.runtime.dispose()
+        }
+        const before = applies()
+        answer(false)
+        await new Promise((resolve) => setTimeout(resolve, 50))
+        if (shutdown !== undefined) {
+          failRestore(new Error('BASELINE_RESTORE_FAILED: display one'))
+          await expect(shutdown).resolves.toBe(false)
+        }
+        expect(applies()).toBe(before)
+        expect(h.logger.has('ForegroundActivationRefused')).toBe(true)
+      } finally {
+        h.runtime.dispose()
+        vi.unstubAllEnvs()
+      }
+    }
+  )
+
+  it('refuses a foreground event after Exit is confirmed, and writes again after Keep running', async () => {
+    vi.stubEnv('SystemRoot', systemRoot)
+    const h = await createHarness({}, { profiles: [reorderProfile('game')] })
+    try {
+      await h.runtime.start()
+      h.client.emitForegroundApplication(game)
+      await vi.waitFor(() =>
+        expect(h.intent().intendedTarget).toEqual({ kind: 'profile', profileId: 'game' })
+      )
+      let failRestore: (error: Error) => void = () => undefined
+      vi.spyOn(h.client, 'stop').mockImplementation(
+        () =>
+          new Promise<void>((_, reject) => {
+            failRestore = reject
+          })
+      )
+      const shutdown = h.runtime.shutdownCoordinator!.request('tray')
+      await vi.waitFor(() => expect(h.client.stop).toHaveBeenCalled())
+      const applies = () => h.client.calls.filter((call) => call.operation === 'apply').length
+      const before = applies()
+      const other: ForegroundApplication = { ...game, pid: 43, executable: 'other.exe', path: 'E:\\Other\\other.exe' }
+
+      h.client.emitForegroundApplication(other)
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      expect(applies()).toBe(before)
+      expect(h.logger.has('ForegroundActivationRefused')).toBe(true)
+
+      // Restore fails and the user keeps ChromaShift running.
+      failRestore(new Error('BASELINE_RESTORE_FAILED: display one'))
+      await expect(shutdown).resolves.toBe(false)
+      h.client.emitForegroundApplication(other)
+      await vi.waitFor(() => expect(applies()).toBeGreaterThan(before))
+    } finally {
+      h.runtime.dispose()
+      vi.unstubAllEnvs()
+    }
+  })
+
   // Re-review of PR #137, finding 1: the replacement wrote a profile, then exited
   // during its startup presence check. No third helper may capture that output.
   it('ends recovery when the replacement exits during its check after writing', async () => {
