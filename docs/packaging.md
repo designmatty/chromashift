@@ -1,12 +1,12 @@
 # Windows packaging
 
-ChromaShift uses Electron Builder 26.15.3 for Windows x64. Application JavaScript
+ChromaShift uses Electron Builder 26.18.1 for Windows x64. Application JavaScript
 is stored in ASAR. The native helper is published self-contained and copied
 outside ASAR with every runtime and native dependency it needs.
 
 The root npm override pins `@electron/get` to 5.1.0 for Electron itself, which
 declares `^5.0.0`. A nested override keeps `app-builder-lib` on its own
-`@electron/get` 3.1.0, matching its declared `^3.0.0`. Builder 26.15.3 passes Got
+`@electron/get` 3.1.0, matching its declared `^3.0.0`. Builder 26.18.1 passes Got
 options (`agent`, `timeout.request`) to the downloader and reads
 `error.response.statusCode`. `@electron/get` 5 uses Fetch, so forcing it on
 Builder would break Builder's proxy, timeout, and HTTP retry behavior. Builder's
@@ -30,7 +30,10 @@ until both packages accept tar 8.
 
 With npm 11.6.2, a new or changed override applied only to a fresh resolution,
 with no `package-lock.json` and no `node_modules`. Against an existing lockfile
-or install tree, npm kept the previous resolution. After editing `overrides`:
+or install tree, npm kept the previous resolution. Upgrading a package whose
+dependencies are overridden can lose the override the same way: the Electron
+Builder 26.18.1 upgrade nested `tar` 7.5.24 under `app-builder-lib` until the
+lockfile was regenerated. After editing `overrides` or upgrading Electron Builder:
 
 1. Rename `node_modules` (and any workspace `node_modules`) aside, for example to
    `node_modules.old`. Don't delete it recursively, because its workspace
@@ -140,7 +143,8 @@ containment requirement and dedicated tests. Renderer windows remain sandboxed,
 deny all new windows and cross-document navigation, and use a production CSP that
 does not allow arbitrary WebSocket connections.
 
-The installer is per-user. Uninstall removes the application directory and its
+The installer defaults to a per-user install and also offers an elevated
+all-users install. Uninstall removes the application directory and its
 Start menu shortcut, but preserves Electron's user-data directory.
 `profiles.json` therefore remains outside the install directory and is not
 deleted by the NSIS uninstaller.
@@ -190,7 +194,7 @@ texts, notice, corresponding-source link, and replacement-loading coverage.
 
 ## In-app updates
 
-Installed Windows builds use `electron-updater` 6.8.10 for NSIS downloads and
+Installed Windows builds use `electron-updater` 6.8.11 for NSIS downloads and
 installation. About checks `https://updates.chromashift.io/v1/releases.json`,
 includes previews only for preview builds, and pins the selected release's
 existing GitHub `latest.yml` URL. The feed is published by a separate static

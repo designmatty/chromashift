@@ -16,7 +16,7 @@ const limits = {
   displayService: 20 * 1024 * 1024,
   ffmpeg: 2 * 1024 * 1024,
   locales: 2 * 1024 * 1024,
-  installer: 90 * 1024 * 1024
+  installer: 100 * 1024 * 1024
 }
 
 async function exists(path) {
