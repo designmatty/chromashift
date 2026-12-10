@@ -159,7 +159,7 @@ async function smokeService(servicePath, label, { verifyExactRestoration = false
   try {
     await withTimeout(ready, timeoutMilliseconds, `${label} service readiness`)
     const info = await request('system.info')
-    if (info.protocolVersion !== 1) throw new Error(`${label} returned the wrong protocol version.`)
+    if (info.protocolVersion !== 2) throw new Error(`${label} returned the wrong protocol version.`)
     await request('service.heartbeat')
     const health = await request('service.health')
     if (
