@@ -59,6 +59,8 @@ export class AutomaticActivationController {
   #foregroundWorkHeld = false
   #disposed = false
   #foregroundRefusalLogged = false
+  // A refusal left the applied target behind the remembered application.
+  #foregroundWorkRefused = false
   #recheckTimer: ReturnType<typeof setTimeout> | undefined
   #recheckGeneration = 0
   // A follow-up that came due while activation was starting, by recheck generation.
@@ -624,9 +626,25 @@ export class AutomaticActivationController {
     this.#foregroundRefusalLogged = false
   }
 
-  /** The user kept ChromaShift running after shutdown could not finish. */
+  /**
+   * The user kept ChromaShift running after shutdown could not finish. If the
+   * hold refused foreground work, the applied target may no longer match the
+   * remembered application, so resolve it once through the normal foreground
+   * path, which keeps the Preview, Paused, and Safety blocked rules.
+   */
   public releaseForegroundWork(): void {
-    if (!this.#disposed) this.#foregroundWorkHeld = false
+    if (this.#disposed) return
+    this.#foregroundWorkHeld = false
+    if (!this.#foregroundWorkRefused) return
+    this.#foregroundWorkRefused = false
+    if (!this.#enabled) return
+    void this.#applyForegroundApplication().catch((error: unknown) => {
+      this.logger.write({
+        level: 'error',
+        eventName: 'AutomaticActivationEventFailed',
+        ...describeError(error)
+      })
+    })
   }
 
   public dispose(): void {
@@ -677,6 +695,7 @@ export class AutomaticActivationController {
   ): Promise<CompletedActivationOutcome> {
     if (this.#foregroundWorkHeld && isForegroundDriven(context)) {
       // Refused at admission: no write, no deduplication or target update.
+      this.#foregroundWorkRefused = true
       if (!this.#foregroundRefusalLogged) {
         this.#foregroundRefusalLogged = true
         this.logger.write({

@@ -592,7 +592,10 @@ foreground-driven entries at queue admission, and presence checks for closed
 foreground apps stop, so nothing writes behind the drain or after a failed restore.
 Restoration is not foreground-driven and still runs. Disposing the runtime sets the
 same hold permanently. If the user keeps ChromaShift running after a failed
-restore, the hold is released. The
+restore, the hold is released. If the hold refused any foreground work, the
+remembered application is then resolved once through the normal foreground path,
+so the applied target catches up with the app that took focus or the app that
+closed. The
 coordinator waits for queued activation work and requires `service.shutdown` to restore every connected display
 before allowing Electron to exit. Explicit shutdown discards restoration records for
 displays that are no longer connected, so ordinary monitor removal neither blocks Exit
