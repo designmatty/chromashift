@@ -190,6 +190,16 @@ compression level to `maximum` produced the same byte-for-byte 85.24 MiB
 installer as the default level before these cuts, so the package keeps the
 faster default compression setting.
 
+Electron Builder 26.18.1 (#129) raised the installer from 89.38 MiB to 97.34 MiB
+without changing the installed layout. Since 26.15.6, Builder packs every
+executable and DLL with the 7z `BCJ` filter instead of `BCJ2`. The installer's
+extractor cannot decode `BCJ2` reliably and can silently leave the main
+executable and DLLs uninstalled (electron-builder #9983, reproduced on the
+26.15.3 version ChromaShift used before). Configuration can't restore `BCJ2`.
+The owner accepted the larger download for an installer that always installs
+every binary and raised the installer budget from 90 MiB to 100 MiB on
+2026-12-09.
+
 ## Current packaged runtime
 
 Opening the mini panel previously hid the app window but retained its renderer.
