@@ -986,22 +986,22 @@ public sealed class HdrDisplaySafetyTests
         /// Restore throw before any ADLX color read or write.
         /// </summary>
         internal string? LookupFailure;
-        public AmdDisplayState GetState(DisplayDescriptor display)
+        public AmdDisplayState GetState(DisplayDescriptor display, IReadOnlyList<DisplayDescriptor> topology)
         {
             if (display.Adapter.Vendor != "amd") return new(Unsupported, Unsupported, Unsupported, Unsupported, Unsupported);
             if (LookupFailure is null) return Current;
             var reason = new ProviderControlState(false, null, null, null, null, $"{LookupFailure}: lookup failed");
             return new(reason, reason, reason, reason, reason);
         }
-        public int SetBrightness(DisplayDescriptor display, double value) =>
+        public int SetBrightness(DisplayDescriptor display, IReadOnlyList<DisplayDescriptor> topology, double value) =>
             Set("brightness", value, target => Current = Current with { Brightness = Control(target) });
-        public int SetContrast(DisplayDescriptor display, double value) =>
+        public int SetContrast(DisplayDescriptor display, IReadOnlyList<DisplayDescriptor> topology, double value) =>
             Set("contrast", value, target => Current = Current with { Contrast = Control(target) });
-        public int SetSaturation(DisplayDescriptor display, double value) =>
+        public int SetSaturation(DisplayDescriptor display, IReadOnlyList<DisplayDescriptor> topology, double value) =>
             Set("saturation", value, target => Current = Current with { Saturation = Control(target) });
-        public int SetHue(DisplayDescriptor display, double value) =>
+        public int SetHue(DisplayDescriptor display, IReadOnlyList<DisplayDescriptor> topology, double value) =>
             Set("hue", value, target => Current = Current with { Hue = Control(target) });
-        public int SetColorTemperature(DisplayDescriptor display, double value) =>
+        public int SetColorTemperature(DisplayDescriptor display, IReadOnlyList<DisplayDescriptor> topology, double value) =>
             Set("colorTemperature", value, target => Current = Current with { ColorTemperature = Control(target) });
         private int Set(string name, double value, Action<int> write)
         {
@@ -1016,7 +1016,7 @@ public sealed class HdrDisplaySafetyTests
         {
             if (LookupFailure is not null) throw new DisplayOperationException(LookupFailure, "lookup failed");
         }
-        public void Restore(DisplayDescriptor display, AmdDisplayState baseline)
+        public void Restore(DisplayDescriptor display, IReadOnlyList<DisplayDescriptor> topology, AmdDisplayState baseline)
         {
             ThrowIfLookupFails();
             calls.Add("amd:restore");

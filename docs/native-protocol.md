@@ -204,13 +204,24 @@ Native failures are returned as errors and logged to stderr; they do not crash
 Electron. Unsupported controls are explicit capability results and never silent
 no-ops.
 
-`AMD_DISPLAY_AMBIGUOUS` (#124) means the AMD provider cannot map the requested
-display to exactly one ADLX display. More than one ADLX display could match, or
-another physical display in the current Windows list could own the only name
-match. The provider then refuses ADLX color access for that display: it never
-obtains the custom color interface. It is handled like `AMD_DISPLAY_NOT_FOUND`.
-The ADLX controls report unsupported with the message as their reason, and a
-restore that needs ADLX reports `BASELINE_RESTORE_FAILED`.
+`AMD_DISPLAY_NOT_FOUND` means no ADLX display confirms a match: no EDID carries
+the requested display's usable serial, and no readable ADLX name matches its
+Windows name.
+
+`AMD_DISPLAY_AMBIGUOUS` (#124) means a match exists but can't be confirmed as
+unique. That covers any of these:
+
+- the serial occurs in more than one ADLX EDID, or in one while another EDID is
+  unreadable;
+- a name match decides while ADLX lists more than one display;
+- either Windows enumeration shows another AMD-capable physical display or lacks
+  the requested one;
+- the fresh Windows enumeration for a name match could not be read.
+
+In both cases the provider refuses ADLX color access for that display: it never
+obtains the custom color interface. The ADLX controls report unsupported with
+the message as their reason, and a restore that needs ADLX reports
+`BASELINE_RESTORE_FAILED`.
 
 The code was added within protocol version 2. Error codes are open strings. The
 native client passes any code through as a string on `NativeServiceError`.

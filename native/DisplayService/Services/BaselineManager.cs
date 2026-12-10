@@ -29,7 +29,7 @@ internal sealed class BaselineManager(
     {
         lock (_sync)
         {
-            var display = FindDisplay(displayId);
+            var display = FindDisplay(displayId, out var topology);
             if (!allowHdr) EnsureSdrWritesSafe(display);
             if (_baselines.TryGetValue(displayId, out var existing))
             {
@@ -39,7 +39,7 @@ internal sealed class BaselineManager(
             // Every adapter's gamma uses the Windows ramp.
             var ramp = gamma.IsSupported(display.WindowsDisplayName) ? ReadGamma(display) : null;
             var nvidiaState = nvidia.GetState(display);
-            var amdState = amd.GetState(display);
+            var amdState = amd.GetState(display, topology);
             if (ramp is null && !nvidiaState.Saturation.Supported && !nvidiaState.Hue.Supported && !HasAmdCapability(amdState))
             {
                 throw new DisplayOperationException("CAPABILITY_UNSUPPORTED", $"No controllable capabilities were found for {display.Name}.");
@@ -61,10 +61,10 @@ internal sealed class BaselineManager(
     {
         lock (_sync)
         {
-            var display = FindDisplay(displayId);
+            var display = FindDisplay(displayId, out var topology);
             if (display.Adapter.Vendor == "amd")
             {
-                var state = amd.GetState(display);
+                var state = amd.GetState(display, topology);
                 var windowsRamp = !display.Hdr && gamma.IsSupported(display.WindowsDisplayName) ? ReadGamma(display) : null;
                 return new JsonObject
                 {
@@ -96,8 +96,8 @@ internal sealed class BaselineManager(
         {
             GammaRampTransform.ValidateSettings(
                 new GammaSettings(settings.Brightness, settings.Contrast, settings.Gamma));
-            var display = FindDisplay(displayId);
-            return display.Hdr ? ApplyUnderHdr(display, settings) : ApplySdr(display, settings);
+            var display = FindDisplay(displayId, out var topology);
+            return display.Hdr ? ApplyUnderHdr(display, topology, settings) : ApplySdr(display, topology, settings);
         }
     }
 
@@ -108,7 +108,7 @@ internal sealed class BaselineManager(
     /// write, so no partial apply can happen. The GDI ramp is written only by
     /// <see cref="RestoreEntry"/>, which restores the captured baseline with read-back.
     /// </summary>
-    private JsonObject ApplyUnderHdr(DisplayDescriptor display, DisplaySettings settings)
+    private JsonObject ApplyUnderHdr(DisplayDescriptor display, IReadOnlyList<DisplayDescriptor> topology, DisplaySettings settings)
     {
         EnsureHdrApplyRequest(display, settings);
         if (!_baselines.TryGetValue(display.Id, out var baseline))
@@ -138,7 +138,7 @@ internal sealed class BaselineManager(
         {
             // Restore-then-apply, as in SDR: the captured ramp and provider values
             // come back first, so profiles never compound.
-            RestoreEntry(display, baseline);
+            RestoreEntry(display, topology, baseline);
             int? brightness = null;
             int? contrast = null;
             int? saturation = null;
@@ -148,11 +148,11 @@ internal sealed class BaselineManager(
             {
                 // ADLX custom color applies in both color modes, so no SDR re-check
                 // is needed between these writes; each provider write reads back.
-                if (settings.Brightness is { } requestedBrightness) brightness = amd.SetBrightness(display, requestedBrightness);
-                if (settings.Contrast is { } requestedContrast) contrast = amd.SetContrast(display, requestedContrast);
-                if (settings.Saturation is { } amdSaturation) saturation = amd.SetSaturation(display, amdSaturation);
-                if (settings.Hue is { } amdHue) hue = amd.SetHue(display, amdHue);
-                if (settings.ColorTemperature is { } requestedTemperature) colorTemperature = amd.SetColorTemperature(display, requestedTemperature);
+                if (settings.Brightness is { } requestedBrightness) brightness = amd.SetBrightness(display, topology, requestedBrightness);
+                if (settings.Contrast is { } requestedContrast) contrast = amd.SetContrast(display, topology, requestedContrast);
+                if (settings.Saturation is { } amdSaturation) saturation = amd.SetSaturation(display, topology, amdSaturation);
+                if (settings.Hue is { } amdHue) hue = amd.SetHue(display, topology, amdHue);
+                if (settings.ColorTemperature is { } requestedTemperature) colorTemperature = amd.SetColorTemperature(display, topology, requestedTemperature);
             }
             else
             {
@@ -203,7 +203,7 @@ internal sealed class BaselineManager(
         }
     }
 
-    private JsonObject ApplySdr(DisplayDescriptor display, DisplaySettings settings)
+    private JsonObject ApplySdr(DisplayDescriptor display, IReadOnlyList<DisplayDescriptor> topology, DisplaySettings settings)
     {
         var displayId = display.Id;
         EnsureSdrWritesSafe(display);
@@ -219,7 +219,7 @@ internal sealed class BaselineManager(
             // Every request represents the complete product-level state for this
             // display. Restore first so settings omitted from a later profile or
             // live-preview update do not inherit values from the previous request.
-            RestoreEntry(display, baseline);
+            RestoreEntry(display, topology, baseline);
 
             string? gammaHash = null;
             int? brightness = null;
@@ -243,11 +243,11 @@ internal sealed class BaselineManager(
                 // for SDR and may carry gamma, so an HDR-on change routes it back
                 // through Electron's HDR projection instead.
                 EnsureStillSdrBeforeTransformedRampWrite(display.Id, baseline);
-                if (settings.Brightness is not null) brightness = amd.SetBrightness(display, settings.Brightness.Value);
-                if (settings.Contrast is not null) contrast = amd.SetContrast(display, settings.Contrast.Value);
-                if (settings.Saturation is not null) saturation = amd.SetSaturation(display, settings.Saturation.Value);
-                if (settings.Hue is not null) hue = amd.SetHue(display, settings.Hue.Value);
-                if (settings.ColorTemperature is not null) colorTemperature = amd.SetColorTemperature(display, settings.ColorTemperature.Value);
+                if (settings.Brightness is not null) brightness = amd.SetBrightness(display, topology, settings.Brightness.Value);
+                if (settings.Contrast is not null) contrast = amd.SetContrast(display, topology, settings.Contrast.Value);
+                if (settings.Saturation is not null) saturation = amd.SetSaturation(display, topology, settings.Saturation.Value);
+                if (settings.Hue is not null) hue = amd.SetHue(display, topology, settings.Hue.Value);
+                if (settings.ColorTemperature is not null) colorTemperature = amd.SetColorTemperature(display, topology, settings.ColorTemperature.Value);
                 rampBrightness = null;
                 rampContrast = null;
             }
@@ -418,9 +418,9 @@ internal sealed class BaselineManager(
                 return RestoreResult(displayId, restored: false, reason: "baselineNotCaptured");
             }
 
-            var display = FindDisplay(displayId);
+            var display = FindDisplay(displayId, out var topology);
             EnsureBaselineOwnership(display, baseline);
-            RestoreEntry(display, baseline);
+            RestoreEntry(display, topology, baseline);
             _baselines.Remove(displayId);
             Log("BaselineRestored", display, baseline.GammaRamp?.GetHash());
             return RestoreResult(displayId, restored: true, gammaRampHash: baseline.GammaRamp?.GetHash());
@@ -553,7 +553,7 @@ internal sealed class BaselineManager(
         }
     }
 
-    private void RestoreEntry(DisplayDescriptor display, BaselineEntry baseline)
+    private void RestoreEntry(DisplayDescriptor display, IReadOnlyList<DisplayDescriptor> topology, BaselineEntry baseline)
     {
         // Restore accepts only immutable captured state, including under HDR.
         // This is the only GDI ramp write allowed under HDR. Apply keeps its
@@ -588,7 +588,7 @@ internal sealed class BaselineManager(
         {
             try
             {
-                amd.Restore(display, baseline.Amd);
+                amd.Restore(display, topology, baseline.Amd);
             }
             catch (Exception exception)
             {
@@ -663,9 +663,10 @@ internal sealed class BaselineManager(
         }
 
         DisplayDescriptor current;
+        IReadOnlyList<DisplayDescriptor> currentTopology;
         try
         {
-            current = FindDisplay(display.Id);
+            current = FindDisplay(display.Id, out currentTopology);
         }
         catch (Exception findError)
         {
@@ -684,7 +685,7 @@ internal sealed class BaselineManager(
 
         try
         {
-            RestoreEntry(current, baseline);
+            RestoreEntry(current, currentTopology, baseline);
         }
         catch (Exception restoreError)
         {
@@ -752,9 +753,18 @@ internal sealed class BaselineManager(
         EnsureSdrWritesSafe(current);
     }
 
-    private DisplayDescriptor FindDisplay(string displayId) =>
-        displays.List().SingleOrDefault(display => string.Equals(display.Id, displayId, StringComparison.Ordinal))
-        ?? throw new DisplayOperationException("DISPLAY_NOT_FOUND", $"Display not found: {displayId}");
+    private DisplayDescriptor FindDisplay(string displayId) => FindDisplay(displayId, out _);
+
+    /// <summary>
+    /// Resolves the display from one Windows enumeration and returns that
+    /// enumeration too. The AMD provider checks a name match against it (#124).
+    /// </summary>
+    private DisplayDescriptor FindDisplay(string displayId, out IReadOnlyList<DisplayDescriptor> topology)
+    {
+        topology = displays.List();
+        return topology.SingleOrDefault(display => string.Equals(display.Id, displayId, StringComparison.Ordinal))
+            ?? throw new DisplayOperationException("DISPLAY_NOT_FOUND", $"Display not found: {displayId}");
+    }
 
     private void EnsureGammaSafe(DisplayDescriptor display)
     {

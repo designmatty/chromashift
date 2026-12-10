@@ -1,5 +1,6 @@
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Text.Json.Nodes;
 using ChromaShift.DisplayService.Core;
 using ChromaShift.DisplayService.Providers.Amd;
 using ChromaShift.DisplayService.Providers.Nvidia;
@@ -22,28 +23,206 @@ public sealed class AmdAdlxProviderLookupTests
         First with { Id = "display:other", PhysicalId = "display:other", SerialNumber = "OTHER456" };
 
     [Fact]
-    public void APartialAdlxSnapshotCannotRestoreAnotherPanelOrReleaseTheBaseline()
+    public void APeerThatLeavesWindowsBetweenReadsCannotLetANameMatchRestoreAnotherPanel()
     {
-        // Windows still lists both same-model displays; ADLX briefly lists only the second.
-        using var adlx = new FakeAdlx([First, Second], (First.Name, "Serial: OTHER456"));
-        var baselines = new BaselineManager(new Registry([First, Second]), new UnusedGamma(), new UnusedNvidia(), new CapturedAmd(adlx.Provider));
+        // The manager resolves First while Windows lists both same-model panels.
+        // ADLX lists only Second, and Windows then lists only First.
+        var registry = new SequenceRegistry([First, Second]);
+        using var adlx = new FakeAdlx(registry.List, (First.Name, "Serial: OTHER456"));
+        var baselines = Manager(registry, adlx);
         baselines.Capture(First.Id);
-        baselines.Capture(Second.Id);
+        registry.Upcoming.Enqueue([First, Second]);
+        registry.Current = [First];
+
+        var error = Assert.Throws<DisplayOperationException>(() => baselines.Restore(First.Id));
+
+        Assert.Equal("BASELINE_RESTORE_FAILED", error.Code);
+        Assert.Contains("Windows listed another AMD display", error.Message);
+        Assert.Empty(adlx.CustomColorRequests);
+        Assert.Equal(70, adlx.Brightness[0]);
+        Assert.True(baselines.HasBaseline(First.Id));
+    }
+
+    [Fact]
+    public void AnUnknownVendorPeerWithAFallbackNameAndNoSerialRefusesTheNameMatch()
+    {
+        // Windows could not resolve the peer's adapter or monitor name, so it has
+        // the unknown vendor, its device path as its name, and no serial.
+        var peer = Second with
+        {
+            Name = @"\\?\DISPLAY#ABC1234#5&1a2b3c&0&UID4352#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}",
+            SerialNumber = null,
+            Adapter = Second.Adapter with { Name = "Unknown adapter", Vendor = "unknown" }
+        };
+        var registry = new SequenceRegistry([First, peer]);
+        using var adlx = new FakeAdlx(registry.List, (First.Name, "Serial: OTHER456"));
+        var baselines = Manager(registry, adlx);
+        baselines.Capture(First.Id);
+
+        Assert.Equal("BASELINE_RESTORE_FAILED", Assert.Throws<DisplayOperationException>(() => baselines.Restore(First.Id)).Code);
+        var result = baselines.RestoreAll()["displays"]![0]!;
+        Assert.False(result["restored"]!.GetValue<bool>());
+        Assert.Equal("BASELINE_RESTORE_FAILED", result["code"]!.GetValue<string>());
+
+        Assert.Empty(adlx.CustomColorRequests);
+        Assert.Equal(70, adlx.Brightness[0]);
+        Assert.True(baselines.HasBaseline(First.Id));
+    }
+
+    [Fact]
+    public void ASerialRestoreReadsWindowsOnlyToResolveTheDisplay()
+    {
+        var registry = new SequenceRegistry([First, Second]);
+        using var adlx = new FakeAdlx(registry.List, (First.Name, "Serial: FIRST123"), (Second.Name, "Serial: OTHER456"));
+        var baselines = Manager(registry, adlx);
+        baselines.Capture(First.Id);
+        // The manager's read succeeds; any later read throws.
+        registry.Upcoming.Enqueue([First, Second]);
+        registry.Fail = true;
+        var readsBefore = registry.Reads;
+
+        var result = baselines.Restore(First.Id);
+
+        Assert.True(result["restored"]!.GetValue<bool>());
+        Assert.Equal(1, registry.Reads - readsBefore);
+        Assert.Equal([0], adlx.CustomColorRequests);
+        Assert.Equal(20, adlx.Brightness[0]);
+        Assert.Equal(70, adlx.Brightness[1]);
+        Assert.False(baselines.HasBaseline(First.Id));
+    }
+
+    [Fact]
+    public void ANameMatchFailsClosedWhenWindowsCannotBeReadAgainAndRetriesOnceItCan()
+    {
+        var registry = new SequenceRegistry([First]);
+        using var adlx = new FakeAdlx(registry.List, (First.Name, ""));
+        var baselines = Manager(registry, adlx);
+        baselines.Capture(First.Id);
+        registry.Upcoming.Enqueue([First]);
+        registry.Fail = true;
 
         var error = Assert.Throws<DisplayOperationException>(() => baselines.Restore(First.Id));
         Assert.Equal("BASELINE_RESTORE_FAILED", error.Code);
-        Assert.Contains("ChromaShift cannot confirm which AMD display is Test display", error.Message);
-        var result = baselines.RestoreAll()["displays"]!.AsArray()
-            .Single(entry => entry!["displayId"]!.GetValue<string>() == First.Id)!;
-        Assert.False(result["restored"]!.GetValue<bool>());
-        Assert.Equal("BASELINE_RESTORE_FAILED", result["code"]!.GetValue<string>());
+        Assert.Contains("could not be read", error.Message);
+        Assert.Empty(adlx.CustomColorRequests);
         Assert.True(baselines.HasBaseline(First.Id));
 
-        // Restore-all also restored the second display by serial; the first was never touched.
+        registry.Fail = false;
+        Assert.True(baselines.Restore(First.Id)["restored"]!.GetValue<bool>());
         Assert.Equal([0], adlx.CustomColorRequests);
         Assert.Equal(20, adlx.Brightness[0]);
-        Assert.False(baselines.HasBaseline(Second.Id));
-        Assert.Equal(adlx.Releases(adlx.DisplayList), adlx.Releases(adlx.Displays[0]));
+    }
+
+    [Fact]
+    public void TwoAmdCapablePhysicalDisplaysWithoutASerialMatchFailClosed()
+    {
+        var vg278 = Endpoint("display:vg278", "AUS", "JCLMQS152284", "VG278", "amd");
+        var g60sd = Endpoint("display:g60sd", "SAM", "HNAY301023", "Odyssey G60SD", "amd");
+        IReadOnlyList<DisplayDescriptor> windows = [vg278, g60sd];
+
+        // ADLX lists both, without the serials in their EDID text.
+        using (var adlx = new FakeAdlx(() => windows, ("VG278", ""), ("Odyssey G60SD", "")))
+        {
+            var state = adlx.Provider.GetState(vg278, windows);
+            Assert.False(state.Brightness.Supported);
+            Assert.Contains("ADLX lists more than one display", state.Brightness.Reason);
+            Assert.Equal("AMD_DISPLAY_AMBIGUOUS", Assert.Throws<DisplayOperationException>(() =>
+                adlx.Provider.Restore(vg278, windows, CapturedAmd.Original)).Code);
+            Assert.Empty(adlx.CustomColorRequests);
+        }
+
+        // ADLX lists only one of them.
+        using (var adlx = new FakeAdlx(() => windows, ("VG278", "")))
+        {
+            Assert.Equal("AMD_DISPLAY_AMBIGUOUS", Assert.Throws<DisplayOperationException>(() =>
+                adlx.Provider.Restore(vg278, windows, CapturedAmd.Original)).Code);
+            Assert.Empty(adlx.CustomColorRequests);
+        }
+    }
+
+    [Theory]
+    [InlineData(null, 1)]
+    [InlineData("", 1)]
+    [InlineData("Serial: JCLMQS152284\n", 0)]
+    public void TheVg278SdrSetupSelectsItsAdlxDisplay(string? edid, int windowsReads)
+    {
+        // #119: the VG278 on the integrated Radeon over HDMI, the G60SD on the RTX 5090.
+        var vg278 = Endpoint("display:vg278-hdmi", "AUS", "JCLMQS152284", "VG278", "amd");
+        var g60sdDisplayPort = Endpoint("display:g60sd-dp", "SAM", "HNAY301023", "Odyssey G60SD", "nvidia");
+        var registry = new SequenceRegistry([vg278, g60sdDisplayPort]);
+        using var adlx = new FakeAdlx(registry.List, ("VG278", edid));
+
+        adlx.Provider.Restore(vg278, registry.Current, CapturedAmd.Original);
+
+        Assert.Equal([0], adlx.CustomColorRequests);
+        Assert.Equal(20, adlx.Brightness[0]);
+        Assert.Equal(windowsReads, registry.Reads);
+    }
+
+    [Theory]
+    [InlineData("nvidia")]
+    [InlineData("unknown")]
+    public void TheG60sdHdrSetupSelectsItsAdlxDisplayBesideItsOwnDisplayPortEndpoint(string displayPortVendor)
+    {
+        // #122: the G60SD over HDMI on the integrated Radeon with HDR on. Its DP
+        // endpoint has a different product code but the same physical ID.
+        var hdmi = Endpoint("display:g60sd-hdmi", "SAM", "HNAY301023", "Odyssey G60SD", "amd") with { Hdr = true };
+        var displayPort = Endpoint("display:g60sd-dp", "SAM", "HNAY301023", "Odyssey G60SD", displayPortVendor);
+        var vg278 = Endpoint("display:vg278-dp", "AUS", "JCLMQS152284", "VG278", "nvidia");
+        Assert.Equal(hdmi.PhysicalId, displayPort.PhysicalId);
+        IReadOnlyList<DisplayDescriptor> windows = [hdmi, displayPort, vg278];
+        using var adlx = new FakeAdlx(() => windows, ("Odyssey G60SD", null));
+
+        adlx.Provider.Restore(hdmi, windows, CapturedAmd.Original);
+
+        Assert.Equal([0], adlx.CustomColorRequests);
+        Assert.Equal(20, adlx.Brightness[0]);
+    }
+
+    [Fact]
+    public void AThrowingLogWriterChangesNoSelectionRestoreOrError()
+    {
+        var registry = new SequenceRegistry([First, Second]);
+        using var adlx = new FakeAdlx(registry.List, (First.Name, "Serial: FIRST123"), (Second.Name, "Serial: OTHER456"))
+        {
+            ThrowOnLog = true
+        };
+        var baselines = Manager(registry, adlx);
+        baselines.Capture(First.Id);
+
+        Assert.True(baselines.Restore(First.Id)["restored"]!.GetValue<bool>());
+        Assert.Equal([0], adlx.CustomColorRequests);
+        Assert.Equal(20, adlx.Brightness[0]);
+
+        // The selection failure, not the log failure, is what the caller sees.
+        var unidentified = First with { SerialNumber = null };
+        Assert.Equal("AMD_DISPLAY_AMBIGUOUS", Assert.Throws<DisplayOperationException>(() =>
+            adlx.Provider.Restore(unidentified, registry.Current, CapturedAmd.Original)).Code);
+        Assert.Equal([0], adlx.CustomColorRequests);
+        Assert.True(adlx.LogAttempts >= 2);
+    }
+
+    [Fact]
+    public void SuccessIsLoggedAfterTheColorActionAndRepeatsAreDroppedWhateverTheAdlxOrder()
+    {
+        IReadOnlyList<DisplayDescriptor> windows = [First, Second];
+        using var adlx = new FakeAdlx(() => windows, (First.Name, "Serial: FIRST123"), (Second.Name, "Serial: OTHER456"));
+        int? brightnessWhenLogged = null;
+        adlx.OnLog = _ => brightnessWhenLogged = adlx.Brightness[0];
+
+        adlx.Provider.Restore(First, windows, CapturedAmd.Original);
+        adlx.ReverseOrder = true;
+        adlx.Provider.Restore(First, windows, CapturedAmd.Original);
+        adlx.ReverseOrder = false;
+        adlx.Provider.Restore(First, windows, CapturedAmd.Original);
+
+        Assert.Equal(20, brightnessWhenLogged);
+        var entry = Assert.Single(adlx.Logged);
+        Assert.Equal("AmdDisplaySelected", entry["eventName"]!.GetValue<string>());
+        Assert.Equal(AmdDisplaySelector.SerialPass, entry["pass"]!.GetValue<string>());
+        Assert.Equal("notRead", entry["currentWindowsList"]!.GetValue<string>());
+        // The serial pass reaches the same ADLX display in either order.
+        Assert.Equal([0, 0, 0], adlx.CustomColorRequests);
     }
 
     [Theory]
@@ -52,14 +231,16 @@ public sealed class AmdAdlxProviderLookupTests
     public void RefusesColorAndReleasesAcquiredPointersOnSelectionAndListFailure(int? failAt, string expectedCode)
     {
         var candidate = First with { SerialNumber = null };
-        using var adlx = new FakeAdlx([candidate], (First.Name, ""), (First.Name, "")) { FailAt = failAt };
+        IReadOnlyList<DisplayDescriptor> windows = [candidate];
+        using var adlx = new FakeAdlx(() => windows, (First.Name, ""), (First.Name, "")) { FailAt = failAt };
 
-        var state = adlx.Provider.GetState(candidate);
+        var state = adlx.Provider.GetState(candidate, windows);
         Assert.False(state.Brightness.Supported);
-        Assert.Contains(failAt is null ? "More than one ADLX display may match its name" : "IADLXDisplayList.At", state.Brightness.Reason);
+        Assert.Contains(failAt is null ? "ADLX lists more than one display" : "IADLXDisplayList.At", state.Brightness.Reason);
         Assert.Equal(expectedCode, Assert.Throws<DisplayOperationException>(() =>
-            adlx.Provider.Restore(candidate, CapturedAmd.Original)).Code);
-        Assert.Equal(expectedCode, Assert.Throws<DisplayOperationException>(() => adlx.Provider.SetBrightness(candidate, 60)).Code);
+            adlx.Provider.Restore(candidate, windows, CapturedAmd.Original)).Code);
+        Assert.Equal(expectedCode, Assert.Throws<DisplayOperationException>(() =>
+            adlx.Provider.SetBrightness(candidate, windows, 60)).Code);
 
         Assert.Empty(adlx.CustomColorRequests);
         Assert.Equal(3, adlx.Releases(adlx.Displays[0]));
@@ -67,54 +248,34 @@ public sealed class AmdAdlxProviderLookupTests
         Assert.Equal(3, adlx.Releases(adlx.DisplayList));
     }
 
-    [Fact]
-    public void AnotherEndpointOfTheSamePhysicalDisplayDoesNotBlockTheNameMatch()
+    private static BaselineManager Manager(SequenceRegistry registry, FakeAdlx adlx) =>
+        new(registry, new UnusedGamma(), new UnusedNvidia(), new CapturedAmd(adlx.Provider));
+
+    private static DisplayDescriptor Endpoint(string id, string manufacturer, string serial, string name, string vendor) =>
+        HdrDisplaySafetyTests.Display(hdr: false, vendor) with
+        {
+            Id = id,
+            PhysicalId = PhysicalDisplayIdentity.Create(id, manufacturer, serial),
+            Name = name,
+            Manufacturer = manufacturer,
+            SerialNumber = serial
+        };
+
+    /// <summary>Returns queued snapshots first, then <see cref="Current"/>; throws when <see cref="Fail"/> is set.</summary>
+    private sealed class SequenceRegistry(IReadOnlyList<DisplayDescriptor> current) : IDisplayRegistry
     {
-        // The G60SD on two connectors: two endpoint IDs, one stable physical ID.
-        var displayPort = First with { Id = "display:dp", PhysicalId = "display:panel", Name = "Odyssey G60SD", SerialNumber = "HNAY301023" };
-        var hdmi = displayPort with { Id = "display:hdmi" };
-        using (var adlx = new FakeAdlx([displayPort, hdmi], ("Odyssey G60SD", "")))
-        {
-            adlx.Provider.Restore(displayPort, CapturedAmd.Original);
-            Assert.Equal([0], adlx.CustomColorRequests);
-            Assert.Equal(20, adlx.Brightness[0]);
-        }
+        internal IReadOnlyList<DisplayDescriptor> Current = current;
+        internal readonly Queue<IReadOnlyList<DisplayDescriptor>> Upcoming = new();
+        internal bool Fail;
+        internal int Reads;
 
-        // Without a usable serial each endpoint is its own physical display, so the other blocks.
-        var unidentifiedDisplayPort = displayPort with { PhysicalId = displayPort.Id, SerialNumber = null };
-        var unidentifiedHdmi = hdmi with { PhysicalId = hdmi.Id, SerialNumber = null };
-        using (var adlx = new FakeAdlx([unidentifiedDisplayPort, unidentifiedHdmi], ("Odyssey G60SD", "")))
+        public IReadOnlyList<DisplayDescriptor> List()
         {
-            Assert.Equal("AMD_DISPLAY_AMBIGUOUS", Assert.Throws<DisplayOperationException>(() =>
-                adlx.Provider.Restore(unidentifiedDisplayPort, CapturedAmd.Original)).Code);
-            Assert.Empty(adlx.CustomColorRequests);
+            Reads++;
+            if (Upcoming.Count > 0) return Upcoming.Dequeue();
+            if (Fail) throw new InvalidOperationException("Display topology changed repeatedly during enumeration.");
+            return Current;
         }
-    }
-
-    [Fact]
-    public void OtherVendorsDoNotBlockAndAnUnreadableWindowsListFailsTheNameMatchClosed()
-    {
-        var nvidia = Second with { Adapter = Second.Adapter with { Vendor = "nvidia" } };
-        using (var adlx = new FakeAdlx([First, nvidia], (First.Name, "")))
-        {
-            adlx.Provider.Restore(First, CapturedAmd.Original);
-            Assert.Equal([0], adlx.CustomColorRequests);
-        }
-
-        using (var adlx = new FakeAdlx(null, (First.Name, ""), ("Other model", "Serial: FIRST123")))
-        {
-            // The serial pass needs no Windows list; the name pass refuses without one.
-            adlx.Provider.Restore(First, CapturedAmd.Original);
-            Assert.Equal([1], adlx.CustomColorRequests);
-            Assert.Equal("AMD_DISPLAY_AMBIGUOUS", Assert.Throws<DisplayOperationException>(() =>
-                adlx.Provider.Restore(First with { SerialNumber = null }, CapturedAmd.Original)).Code);
-            Assert.Equal([1], adlx.CustomColorRequests);
-        }
-    }
-
-    private sealed class Registry(IReadOnlyList<DisplayDescriptor> displays) : IDisplayRegistry
-    {
-        public IReadOnlyList<DisplayDescriptor> List() => displays;
     }
 
     private sealed class UnusedGamma : IWindowsGammaProvider
@@ -138,13 +299,14 @@ public sealed class AmdAdlxProviderLookupTests
         internal static readonly ProviderControlState Unavailable = new(false, null, null, null, null, "Not used");
         internal static readonly AmdDisplayState Original =
             new(new(true, 20, -100, 100, null, null), Unavailable, Unavailable, Unavailable, Unavailable);
-        public AmdDisplayState GetState(DisplayDescriptor display) => Original;
-        public void Restore(DisplayDescriptor display, AmdDisplayState baseline) => provider.Restore(display, baseline);
-        public int SetBrightness(DisplayDescriptor display, double value) => throw new InvalidOperationException();
-        public int SetContrast(DisplayDescriptor display, double value) => throw new InvalidOperationException();
-        public int SetSaturation(DisplayDescriptor display, double value) => throw new InvalidOperationException();
-        public int SetHue(DisplayDescriptor display, double value) => throw new InvalidOperationException();
-        public int SetColorTemperature(DisplayDescriptor display, double value) => throw new InvalidOperationException();
+        public AmdDisplayState GetState(DisplayDescriptor display, IReadOnlyList<DisplayDescriptor> topology) => Original;
+        public void Restore(DisplayDescriptor display, IReadOnlyList<DisplayDescriptor> topology, AmdDisplayState baseline) =>
+            provider.Restore(display, topology, baseline);
+        public int SetBrightness(DisplayDescriptor display, IReadOnlyList<DisplayDescriptor> topology, double value) => throw new InvalidOperationException();
+        public int SetContrast(DisplayDescriptor display, IReadOnlyList<DisplayDescriptor> topology, double value) => throw new InvalidOperationException();
+        public int SetSaturation(DisplayDescriptor display, IReadOnlyList<DisplayDescriptor> topology, double value) => throw new InvalidOperationException();
+        public int SetHue(DisplayDescriptor display, IReadOnlyList<DisplayDescriptor> topology, double value) => throw new InvalidOperationException();
+        public int SetColorTemperature(DisplayDescriptor display, IReadOnlyList<DisplayDescriptor> topology, double value) => throw new InvalidOperationException();
     }
 
     /// <summary>
@@ -161,8 +323,7 @@ public sealed class AmdAdlxProviderLookupTests
         private readonly (IntPtr Name, IntPtr Edid)[] strings;
         private readonly IntPtr[] customColors;
 
-        /// <param name="windows">The Windows list the provider reads; null makes that read throw.</param>
-        internal FakeAdlx(IReadOnlyList<DisplayDescriptor>? windows, params (string? Name, string? Edid)[] displays)
+        internal FakeAdlx(Func<IReadOnlyList<DisplayDescriptor>> windows, params (string? Name, string? Edid)[] displays)
         {
             services = Interface(17);
             DisplayList = Interface(12);
@@ -184,9 +345,7 @@ public sealed class AmdAdlxProviderLookupTests
                 Bind(customColor, 13, "GetInteger", nameof(GetBrightness));
                 Bind(customColor, 14, "SetInteger", nameof(SetBrightness));
             }
-            Provider = new AmdAdlxProvider(
-                services,
-                () => windows ?? throw new InvalidOperationException("Windows display enumeration failed."));
+            Provider = new AmdAdlxProvider(services, windows, Log);
         }
 
         internal AmdAdlxProvider Provider { get; }
@@ -194,9 +353,23 @@ public sealed class AmdAdlxProviderLookupTests
         internal IntPtr[] Displays { get; }
         internal int[] Brightness { get; }
         internal List<int> CustomColorRequests { get; } = [];
-        /// <summary>The display index whose IADLXDisplayList.At fails.</summary>
+        internal List<JsonObject> Logged { get; } = [];
+        internal int LogAttempts { get; private set; }
+        internal Action<JsonObject>? OnLog { get; set; }
+        internal bool ThrowOnLog { get; init; }
+        /// <summary>IADLXDisplayList.At returns the displays in reverse order.</summary>
+        internal bool ReverseOrder { get; set; }
+        /// <summary>The list position whose IADLXDisplayList.At fails.</summary>
         internal int? FailAt { get; init; }
         internal int Releases(IntPtr instance) => releaseCounts.GetValueOrDefault(instance);
+
+        private void Log(JsonObject entry)
+        {
+            LogAttempts++;
+            OnLog?.Invoke(entry);
+            if (ThrowOnLog) throw new IOException("The diagnostics pipe is broken.");
+            Logged.Add(entry);
+        }
 
         private IntPtr Allocate(int bytes)
         {
@@ -235,14 +408,14 @@ public sealed class AmdAdlxProviderLookupTests
         private int GetDisplays(IntPtr _, out IntPtr value) { value = DisplayList; return 0; }
         private uint Size(IntPtr _) => (uint)Displays.Length;
 
-        private int At(IntPtr _, uint index, out IntPtr value)
+        private int At(IntPtr _, uint position, out IntPtr value)
         {
-            if (FailAt == (int)index)
+            if (FailAt == (int)position)
             {
                 value = IntPtr.Zero;
                 return 3;
             }
-            value = Displays[index];
+            value = Displays[ReverseOrder ? Displays.Length - 1 - (int)position : (int)position];
             return 0;
         }
 

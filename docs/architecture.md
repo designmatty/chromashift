@@ -29,17 +29,31 @@ baseline restoration. It resolves controls independently. On the tested NVIDIA
 display, brightness/contrast/gamma resolve to the Windows ramp provider while
 saturation/hue resolve to NVIDIA. On AMD displays, brightness, contrast,
 saturation, hue, and color temperature resolve to ADLX custom color, and gamma
-resolves to the Windows ramp. Each ADLX operation maps the Windows display to
-exactly one ADLX display before it obtains ADLX custom color. A usable EDID serial
-decides first. Otherwise a unique monitor name decides, provided no other
-physical display in the current Windows list could own that ADLX display. When
-the mapping is not certain, the operation fails with `AMD_DISPLAY_AMBIGUOUS`
-(#124), and the ADLX controls report unsupported. SDR gamma is addressed by GDI
-source and stays available. It applies when the baseline holds only the Windows
-ramp. If the baseline already holds ADLX values, every profile write restores
-them first, so the ambiguity fails that restore with `BASELINE_RESTORE_FAILED`.
-That blocks profile writes, gamma included. See the AMD display mapping section
-of `display-research.md`.
+resolves to the Windows ramp.
+
+Each ADLX operation maps the requested display to exactly one ADLX display
+before it obtains ADLX custom color (#124). Callers pass the Windows enumeration
+that resolved the display.
+
+- A usable EDID serial that occurs as a whole token in exactly one ADLX EDID
+  decides first, without reading Windows.
+- Otherwise a name match decides only in a single-AMD-display world. ADLX must
+  list exactly one display, its name must match, and two Windows enumerations
+  must each show the requested display as the only AMD-capable physical
+  display: the resolving one, and one fresh read.
+- No confirmed match is `AMD_DISPLAY_NOT_FOUND`. A match that can't be confirmed
+  as unique, a multi-AMD host, or an unreadable fresh Windows read is
+  `AMD_DISPLAY_AMBIGUOUS`.
+
+Either way the ADLX controls report unsupported. On a host with two or more
+AMD-capable physical displays, only displays that the serial pass identifies get
+ADLX controls.
+
+SDR gamma is addressed by GDI source and stays available. It applies when the
+baseline holds only the Windows ramp. If the baseline already holds ADLX values,
+every profile write restores them first. The lookup failure then fails that
+restore with `BASELINE_RESTORE_FAILED`, which blocks profile writes, gamma
+included. See the AMD display mapping section of `display-research.md`.
 
 Provider handles are reacquired for operations rather than persisted across
 topology changes. Every write is validated and read back. The baseline manager

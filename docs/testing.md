@@ -146,16 +146,28 @@ The TypeScript and native test suites cover these contracts:
   parent exit and watchdog expiry with fake providers and an HDR display,
   including a baseline captured and applied under HDR.
 - #124 ADLX display selection:
-  - The serial pass, then a unique name. Covered: unusable serials, a shared
-    serial with one distinguishing name, same-name displays, unreadable fields
-    and no match.
-  - The name pass refused when another physical display in Windows shares the
-    name or claims the candidate by serial, or when the Windows list is
-    unreadable. Another endpoint of the same physical display does not block.
-  - A synthetic ADLX vtable drives the production provider. A partial ADLX
-    snapshot cannot restore another panel: the restore fails with
-    `BASELINE_RESTORE_FAILED`, no custom color is obtained, and the baseline is
-    kept. Every acquired interface is released.
+  - The serial pass, with no Windows read. Covered: unusable serials, a shared
+    serial with one distinguishing name, unreadable EDIDs and whole-token
+    matching.
+  - The name pass works only in a single-AMD-display world. It is refused when
+    ADLX lists more than one display, when either Windows enumeration shows
+    another AMD-capable or unknown-vendor physical display or lacks the
+    requested one, and when the fresh read fails. NVIDIA, Intel and same-panel
+    endpoints don't block. No confirmed match is not found.
+  - A synthetic ADLX vtable drives the production provider and baseline manager.
+    The two #124 re-review fixtures are covered: a peer that leaves Windows
+    between reads, and an unknown-vendor peer with a fallback name and no
+    serial. In both, no custom color is obtained, the restore fails with
+    `BASELINE_RESTORE_FAILED`, and the baseline is kept.
+  - A serial restore makes no Windows read beyond resolving the display, and
+    survives a failing one. A name restore fails closed when the fresh read
+    fails, and succeeds on retry.
+  - The #119 VG278 and #122 G60SD configurations select their ADLX display, the
+    G60SD beside its own DP endpoint.
+  - Logging: a throwing log writer changes no selection, restore or error.
+    Success is logged after the color action, repeats are dropped whatever the
+    ADLX order, and the entry has no ADLX name, EDID text or serial. Every
+    acquired interface is released.
   - An ADLX lookup that fails after capture reports `BASELINE_RESTORE_FAILED`
     for restore and apply with no ADLX write. One that fails at capture leaves
     ADLX unwritable while Windows ramp gamma still applies.
@@ -743,7 +755,8 @@ in `display-research.md`. Package and runtime measurements live in
 Not hardware-verified:
 
 - AMD writes on a discrete Radeon card, and AMD-driven multi-monitor behavior,
-  including the #124 fail-closed mapping for same-model AMD displays
+  including the #124 rule that a host with several AMD-capable displays maps
+  them to ADLX only by EDID serial
 - The NVIDIA watchdog and real restore-failure paths under HDR
 - mixed-GPU display control
 - suspend and resume, lock and unlock, refresh-rate and primary-display changes

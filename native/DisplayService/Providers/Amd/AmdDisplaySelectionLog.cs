@@ -4,17 +4,28 @@ using ChromaShift.DisplayService.Core;
 namespace ChromaShift.DisplayService.Providers.Amd;
 
 /// <summary>
+/// What the name pass saw of Windows. <see cref="CurrentWindowsList"/> is
+/// "notRead" when the serial pass decided or the name pass stopped earlier,
+/// "unreadable" when the fresh read failed, or "read".
+/// </summary>
+internal sealed record AmdSelectionTopology(
+    int AmdDisplaysWhenResolved,
+    string CurrentWindowsList,
+    int? AmdDisplaysNow);
+
+/// <summary>
 /// The diagnostic entry for one ADLX display lookup (#124). It records which pass
 /// decided and the inputs the passes used, so a lookup on real hardware can be
-/// explained from main.jsonl. It carries no EDID content and no serial: only
-/// each EDID's form and length, and how the Windows serial occurs in it.
+/// explained from main.jsonl. It carries no EDID content, no serial and no raw
+/// ADLX name: only read status, match flags, each EDID's form and length, and
+/// how the Windows serial occurs in it.
 /// </summary>
 internal static class AmdDisplaySelectionLog
 {
     internal static JsonObject Create(
         DisplayDescriptor display,
         IReadOnlyList<AdlxDisplayIdentity> identities,
-        IReadOnlyList<WindowsDisplayIdentity>? otherDisplays,
+        AmdSelectionTopology topology,
         AmdDisplaySelection selection)
     {
         var serial = AmdDisplaySelector.IsUsableSerial(display.SerialNumber) ? display.SerialNumber!.Trim() : null;
@@ -23,8 +34,8 @@ internal static class AmdDisplaySelectionLog
         {
             var entry = new JsonObject
             {
-                ["name"] = identity.Name,
-                ["nameMatch"] = identity.Name is null ? null : AmdDisplaySelector.NameMatches(identity.Name, display.Name),
+                ["nameReadable"] = identity.Name is not null,
+                ["nameMatch"] = identity.Name is not null && AmdDisplaySelector.NameMatches(identity.Name, display.Name),
                 ["edid"] = EdidForm(identity.Edid),
                 ["edidLength"] = identity.Edid?.Length
             };
@@ -44,9 +55,33 @@ internal static class AmdDisplaySelectionLog
             ["reason"] = selection.Failure?.Message,
             ["serialUsable"] = serial is not null,
             ["adlxDisplayCount"] = identities.Count,
-            ["otherAmdDisplayCount"] = otherDisplays?.Count,
+            ["amdDisplaysWhenResolved"] = topology.AmdDisplaysWhenResolved,
+            ["currentWindowsList"] = topology.CurrentWindowsList,
+            ["amdDisplaysNow"] = topology.AmdDisplaysNow,
             ["adlxDisplays"] = adlxDisplays
         };
+    }
+
+    /// <summary>
+    /// The deduplication key: the entry without positions. ADLX may return the
+    /// same displays in a different order, which changes neither the decision
+    /// nor the per-display facts.
+    /// </summary>
+    internal static string Signature(JsonObject entry)
+    {
+        var canonical = entry.DeepClone().AsObject();
+        canonical.Remove("selectedIndex");
+        if (canonical["adlxDisplays"] is JsonArray displays)
+        {
+            var ordered = displays
+                .Select(display => display?.ToJsonString() ?? "null")
+                .Order(StringComparer.Ordinal)
+                .Select(json => JsonNode.Parse(json))
+                .ToArray();
+            canonical["adlxDisplays"] = new JsonArray(ordered);
+        }
+
+        return canonical.ToJsonString();
     }
 
     /// <summary>"unreadable", "empty", "hex" (hex digits and whitespace only), or "text".</summary>
