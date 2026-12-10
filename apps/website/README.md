@@ -20,7 +20,8 @@ npm run smoke --workspace @chromashift/website
   are self-hosted from the Fontsource packages.
 - Every download link points to GitHub releases in static HTML.
   `src/release.ts` then asks the GitHub releases API for the newest non-draft
-  release with an x64 installer and links it directly. If that request fails,
+  stable release with an x64 installer and links it directly. Until a stable
+  release exists, it links the newest preview instead. If that request fails,
   the releases-page fallback stays in place.
 - Static metadata names no release version or channel.
 - The hero is an HTML and CSS replica of the dark app panel, laid out at its

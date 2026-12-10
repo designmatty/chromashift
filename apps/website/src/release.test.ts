@@ -8,9 +8,16 @@ import {
 
 const download = 'https://github.com/designmatty/chromashift/releases/download'
 
-function release(tag: string, publishedAt: string, assetNames: string[], draft = false) {
+function release(
+  tag: string,
+  publishedAt: string,
+  assetNames: string[],
+  draft = false,
+  prerelease = tag.includes('-')
+) {
   return {
     draft,
+    prerelease,
     tag_name: tag,
     published_at: publishedAt,
     assets: assetNames.map((name) => ({
@@ -21,7 +28,7 @@ function release(tag: string, publishedAt: string, assetNames: string[], draft =
 }
 
 describe('selectLatestInstaller', () => {
-  it('chooses the newest published release, including prereleases', () => {
+  it('chooses the newest preview while no stable release exists', () => {
     const releases = [
       release('v0.1.0-preview.3', '2026-09-01T00:00:00Z', [
         'ChromaShift-0.1.0-preview.3-x64-setup.exe'
@@ -38,6 +45,98 @@ describe('selectLatestInstaller', () => {
       url: `${download}/v0.1.0-preview.4/ChromaShift-0.1.0-preview.4-x64-setup.exe`,
       version: '0.1.0-preview.4'
     })
+  })
+
+  it('prefers the newest stable release over a newer preview', () => {
+    const releases = [
+      release('v1.1.0-preview.1', '2027-02-01T00:00:00Z', [
+        'ChromaShift-1.1.0-preview.1-x64-setup.exe'
+      ]),
+      release('v1.0.0', '2027-01-01T00:00:00Z', [
+        'latest.yml',
+        'ChromaShift-1.0.0-x64-setup.exe.blockmap',
+        'ChromaShift-1.0.0-x64-setup.exe'
+      ]),
+      release('v0.1.0-preview.18', '2026-12-01T00:00:00Z', [
+        'ChromaShift-0.1.0-preview.18-x64-setup.exe'
+      ])
+    ]
+
+    expect(selectLatestInstaller(releases)).toEqual({
+      filename: 'ChromaShift-1.0.0-x64-setup.exe',
+      url: `${download}/v1.0.0/ChromaShift-1.0.0-x64-setup.exe`,
+      version: '1.0.0'
+    })
+  })
+
+  it('skips a stable release without an installer for an older stable release', () => {
+    const releases = [
+      release('v1.1.0', '2027-03-01T00:00:00Z', ['notes.txt']),
+      release('v1.1.0-preview.1', '2027-02-01T00:00:00Z', [
+        'ChromaShift-1.1.0-preview.1-x64-setup.exe'
+      ]),
+      release('v1.0.0', '2027-01-01T00:00:00Z', ['ChromaShift-1.0.0-x64-setup.exe'])
+    ]
+
+    expect(selectLatestInstaller(releases)?.version).toBe('1.0.0')
+  })
+
+  it('falls back to the newest preview when no stable release ships an installer', () => {
+    const releases = [
+      release('v1.0.0', '2027-01-01T00:00:00Z', ['latest.yml']),
+      release('v0.1.0-preview.18', '2026-12-01T00:00:00Z', [
+        'ChromaShift-0.1.0-preview.18-x64-setup.exe'
+      ]),
+      release('v0.1.0-preview.17', '2026-11-01T00:00:00Z', [
+        'ChromaShift-0.1.0-preview.17-x64-setup.exe'
+      ])
+    ]
+
+    expect(selectLatestInstaller(releases)?.version).toBe('0.1.0-preview.18')
+  })
+
+  it('treats a pre-release version as a preview even when GitHub does not mark it', () => {
+    const releases = [
+      release(
+        'v1.1.0-preview.1',
+        '2027-02-01T00:00:00Z',
+        ['ChromaShift-1.1.0-preview.1-x64-setup.exe'],
+        false,
+        false
+      ),
+      release('v1.0.0', '2027-01-01T00:00:00Z', ['ChromaShift-1.0.0-x64-setup.exe'])
+    ]
+
+    expect(selectLatestInstaller(releases)?.version).toBe('1.0.0')
+  })
+
+  it('treats a release GitHub marks as prerelease as a preview', () => {
+    const releases = [
+      release('v1.1.0', '2027-02-01T00:00:00Z', ['ChromaShift-1.1.0-x64-setup.exe'], false, true),
+      release('v1.0.0', '2027-01-01T00:00:00Z', ['ChromaShift-1.0.0-x64-setup.exe'])
+    ]
+
+    expect(selectLatestInstaller(releases)?.version).toBe('1.0.0')
+  })
+
+  it('does not treat an installer with an unknown version as stable', () => {
+    const releases = [
+      release('nightly', '2027-02-01T00:00:00Z', ['Setup-x64-setup.exe']),
+      release('v1.0.0', '2027-01-01T00:00:00Z', ['ChromaShift-1.0.0-x64-setup.exe'])
+    ]
+
+    expect(selectLatestInstaller(releases)?.version).toBe('1.0.0')
+  })
+
+  it('ignores a newer stable draft', () => {
+    const releases = [
+      release('v1.0.0', '2027-01-01T00:00:00Z', ['ChromaShift-1.0.0-x64-setup.exe'], true),
+      release('v0.1.0-preview.18', '2026-12-01T00:00:00Z', [
+        'ChromaShift-0.1.0-preview.18-x64-setup.exe'
+      ])
+    ]
+
+    expect(selectLatestInstaller(releases)?.version).toBe('0.1.0-preview.18')
   })
 
   it('reads the version from the installer name when the tag is not a version', () => {
@@ -107,6 +206,7 @@ describe('installerLine', () => {
 
 describe('fetchLatestInstaller', () => {
   it('requests the releases API without credentials or a referrer', async () => {
+    expect(new URL(releasesApiUrl).searchParams.get('per_page')).toBe('100')
     const fetchImplementation = vi.fn(async () => Response.json([]))
 
     await fetchLatestInstaller(fetchImplementation)
