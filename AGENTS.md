@@ -252,7 +252,8 @@ live in `docs/testing.md`; performance and footprint budgets live in
 
 Milestones 1 through 8 are shipped. The repository is public, and the signed
 `v0.1.0-preview.4` release completed Milestone 8 under #44 through #48.
-Current UX work is tracked in #65.
+Work toward the first stable release is tracked in the GitHub `1.0` milestone.
+#65 is closed but still holds earlier product-owner approvals.
 
 Additional sleep, lock, driver-reset, AMD, mixed-GPU, clean-VM, and SmartScreen
 studies are issue-driven follow-up work.
