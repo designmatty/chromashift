@@ -166,47 +166,35 @@ internal sealed class AmdAdlxProvider : IAmdColorProvider, IDisposable
     {
         if (!_initialized) throw new DisplayOperationException("AMD_NOT_AVAILABLE", _initializationError ?? "ADLX is not initialized.");
         Check(GetMethod<GetInterface>(_displayServices, 4)(_displayServices, out var list), "IADLXDisplayServices.GetDisplays");
+        var nativeDisplays = new List<IntPtr>();
         try
         {
             var size = GetMethod<GetSize>(list, 3)(list);
+            var identities = new List<AdlxDisplayIdentity>(checked((int)size));
             for (uint index = 0; index < size; index++)
             {
                 Check(GetMethod<ListAt>(list, 11)(list, index, out var nativeDisplay), "IADLXDisplayList.At");
-                try
-                {
-                    if (!Matches(display, nativeDisplay)) continue;
-                    var customResult = GetMethod<GetDisplayInterface>(_displayServices, 16)(_displayServices, nativeDisplay, out var customColor);
-                    if (!Succeeded(customResult)) customColor = IntPtr.Zero;
-                    try
-                    {
-                        return action(customColor);
-                    }
-                    finally
-                    {
-                        Release(customColor);
-                    }
-                }
-                finally
-                {
-                    Release(nativeDisplay);
-                }
+                nativeDisplays.Add(nativeDisplay);
+                identities.Add(new AdlxDisplayIdentity(TryGetString(nativeDisplay, 6), TryGetString(nativeDisplay, 7)));
+            }
+
+            var selected = nativeDisplays[AmdDisplaySelector.Select(display, identities)];
+            var customResult = GetMethod<GetDisplayInterface>(_displayServices, 16)(_displayServices, selected, out var customColor);
+            if (!Succeeded(customResult)) customColor = IntPtr.Zero;
+            try
+            {
+                return action(customColor);
+            }
+            finally
+            {
+                Release(customColor);
             }
         }
         finally
         {
+            foreach (var nativeDisplay in nativeDisplays) Release(nativeDisplay);
             Release(list);
         }
-
-        throw new DisplayOperationException("AMD_DISPLAY_NOT_FOUND", $"ADLX could not map {display.Name} to an AMD display interface.");
-    }
-
-    private static bool Matches(DisplayDescriptor display, IntPtr nativeDisplay)
-    {
-        var name = TryGetString(nativeDisplay, 6);
-        var edid = TryGetString(nativeDisplay, 7);
-        return string.Equals(name, display.Name, StringComparison.OrdinalIgnoreCase)
-            || (!string.IsNullOrWhiteSpace(name) && display.Name.Contains(name, StringComparison.OrdinalIgnoreCase))
-            || (!string.IsNullOrWhiteSpace(display.SerialNumber) && edid.Contains(display.SerialNumber, StringComparison.OrdinalIgnoreCase));
     }
 
     private uint GetDisplayCount()
@@ -293,7 +281,8 @@ internal sealed class AmdAdlxProvider : IAmdColorProvider, IDisposable
         return Marshal.PtrToStringUTF8(pointer) ?? string.Empty;
     }
 
-    private static string TryGetString(IntPtr instance, int slot)
+    /// <summary>Returns null when the ADLX string query fails, so the selector treats the value as unknown.</summary>
+    private static string? TryGetString(IntPtr instance, int slot)
     {
         try
         {
@@ -301,7 +290,7 @@ internal sealed class AmdAdlxProvider : IAmdColorProvider, IDisposable
         }
         catch
         {
-            return string.Empty;
+            return null;
         }
     }
 

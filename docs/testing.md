@@ -145,6 +145,13 @@ The TypeScript and native test suites cover these contracts:
   restore-all routes. The production lifecycle loop is exercised through EOF,
   parent exit and watchdog expiry with fake providers and an HDR display,
   including a baseline captured and applied under HDR.
+- #124 ADLX display selection (`AmdDisplaySelectorTests`, `CapabilityResolverTests`,
+  `HdrDisplaySafetyTests`): hex-encoded VESA EDID decoding (128/256-byte, ASCII
+  and numeric serials), shared-serial manufacturer/product-code disambiguation,
+  two-cable product-code disambiguation, serial-conflict exclusion from name
+  fallback, plain-text whole-token matching, unreadable-field ambiguity fail-closed,
+  SDR Windows ramp retention on capture-time lookup failure, and
+  `BASELINE_RESTORE_FAILED` with zero ADLX writes on post-capture lookup failure.
 
 `fixtures/gamma-envelope.json` is shared by the core, native-client, website,
 and C# tests. It covers both sides of the brightness boundaries 6/7, 29/30,

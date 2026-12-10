@@ -666,6 +666,64 @@ public sealed class HdrDisplaySafetyTests
         Assert.Equal(1, fixture.Manager.Count);
     }
 
+    [Theory]
+    [InlineData("AMD_DISPLAY_AMBIGUOUS", false)]
+    [InlineData("AMD_DISPLAY_AMBIGUOUS", true)]
+    [InlineData("AMD_DISPLAY_NOT_FOUND", false)]
+    [InlineData("AMD_DISPLAY_NOT_FOUND", true)]
+    public void AdlxLookupFailureAfterCaptureIsARestoreFailureAndWritesNoAdlxValue(string code, bool hdr)
+    {
+        // #124: the baseline was captured while the ADLX display mapped cleanly;
+        // a later lookup failure refuses restore/apply without writing ADLX.
+        var fixture = new Fixture("amd");
+        fixture.Displays.Current = fixture.Displays.Current with { Hdr = hdr };
+        fixture.Manager.Capture(fixture.Displays.Current.Id);
+        fixture.Amd.LookupFailure = code;
+
+        var restore = Assert.Throws<DisplayOperationException>(() => fixture.Manager.Restore(fixture.Displays.Current.Id));
+        Assert.Equal("BASELINE_RESTORE_FAILED", restore.Code);
+        Assert.Contains("AMD ADLX color: lookup failed", restore.Message);
+        var result = fixture.Manager.RestoreAll()["displays"]![0]!;
+        Assert.False(result["restored"]!.GetValue<bool>());
+        Assert.Equal("BASELINE_RESTORE_FAILED", result["code"]!.GetValue<string>());
+        Assert.Equal("BASELINE_RESTORE_FAILED", Assert.Throws<DisplayOperationException>(() =>
+            fixture.Manager.RestoreAll(failOnError: true, discardDisconnected: true)).Code);
+        Assert.Equal("BASELINE_RESTORE_FAILED", Assert.Throws<DisplayOperationException>(() =>
+            fixture.Manager.Apply(fixture.Displays.Current.Id, new DisplaySettings(60, null, null, 40, null, null))).Code);
+
+        Assert.DoesNotContain(fixture.Calls, call => call.StartsWith("amd:", StringComparison.Ordinal));
+        Assert.Equal(1, fixture.Manager.Count);
+
+        fixture.Amd.LookupFailure = null;
+        fixture.Manager.Restore(fixture.Displays.Current.Id);
+        Assert.Equal(0, fixture.Manager.Count);
+        Assert.Equal(fixture.Amd.Baseline, fixture.Amd.Restored);
+    }
+
+    [Theory]
+    [InlineData("AMD_DISPLAY_AMBIGUOUS")]
+    [InlineData("AMD_DISPLAY_NOT_FOUND")]
+    public void AdlxLookupFailureAtCaptureLeavesAdlxUnwritableAndKeepsTheWindowsRampGamma(string code)
+    {
+        var fixture = new Fixture("amd");
+        fixture.Amd.LookupFailure = code;
+
+        var captured = fixture.Manager.Capture(fixture.Displays.Current.Id);
+        Assert.Null(captured["amdBrightness"]);
+        Assert.Equal(Ramp(250).GetHash(), captured["gammaRampHash"]!.GetValue<string>());
+        Assert.Equal("CAPABILITY_UNSUPPORTED", Assert.Throws<DisplayOperationException>(() =>
+            fixture.Manager.Apply(fixture.Displays.Current.Id, new DisplaySettings(60, null, null, null, null, null))).Code);
+        Assert.All(fixture.Gamma.Writes, hash => Assert.Equal(Ramp(250).GetHash(), hash));
+
+        var applied = fixture.Manager.Apply(fixture.Displays.Current.Id, new DisplaySettings(null, null, 1.2, null, null, null));
+        Assert.Equal(
+            GammaRampTransform.Apply(Ramp(250), new GammaSettings(null, null, 1.2)).GetHash(),
+            applied["applied"]!["gammaRampHash"]!.GetValue<string>());
+        fixture.Manager.Restore(fixture.Displays.Current.Id);
+        Assert.Equal(Ramp(250).GetHash(), fixture.Gamma.Current.GetHash());
+        Assert.DoesNotContain(fixture.Calls, call => call.StartsWith("amd:", StringComparison.Ordinal));
+    }
+
     [Fact]
     public void AmdSdrApplyWritesEveryAdlxControlBeforeTheRampSoNoneFollowsTheLastHdrCheck()
     {
@@ -919,7 +977,14 @@ public sealed class HdrDisplaySafetyTests
         internal bool IgnoreColorWrite;
         /// <summary>The named setter writes, then its read-back fails, as AmdAdlxProvider reports.</summary>
         internal string? FailSet;
-        public AmdDisplayState GetState(DisplayDescriptor display) => display.Adapter.Vendor == "amd" ? Current : new(Unsupported, Unsupported, Unsupported, Unsupported, Unsupported);
+        internal string? LookupFailure;
+        public AmdDisplayState GetState(DisplayDescriptor display)
+        {
+            if (display.Adapter.Vendor != "amd") return new(Unsupported, Unsupported, Unsupported, Unsupported, Unsupported);
+            if (LookupFailure is null) return Current;
+            var reason = new ProviderControlState(false, null, null, null, null, $"{LookupFailure}: lookup failed");
+            return new(reason, reason, reason, reason, reason);
+        }
         public int SetBrightness(DisplayDescriptor display, double value) =>
             Set("brightness", value, target => Current = Current with { Brightness = Control(target) });
         public int SetContrast(DisplayDescriptor display, double value) =>
@@ -932,6 +997,7 @@ public sealed class HdrDisplaySafetyTests
             Set("colorTemperature", value, target => Current = Current with { ColorTemperature = Control(target) });
         private int Set(string name, double value, Action<int> write)
         {
+            if (LookupFailure is not null) throw new DisplayOperationException(LookupFailure, "lookup failed");
             calls.Add($"amd:set:{name}");
             var target = (int)Math.Round(value);
             write(target);
@@ -940,6 +1006,7 @@ public sealed class HdrDisplaySafetyTests
         }
         public void Restore(DisplayDescriptor display, AmdDisplayState baseline)
         {
+            if (LookupFailure is not null) throw new DisplayOperationException(LookupFailure, "lookup failed");
             calls.Add("amd:restore");
             if (FailWrite) throw new DisplayOperationException("AMD_RESTORE_FAILED", "write failed");
             Current = baseline with { Brightness = IgnoreColorWrite ? Current.Brightness : baseline.Brightness };

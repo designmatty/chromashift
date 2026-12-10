@@ -29,7 +29,16 @@ baseline restoration. It resolves controls independently. On the tested NVIDIA
 display, brightness/contrast/gamma resolve to the Windows ramp provider while
 saturation/hue resolve to NVIDIA. On AMD displays, brightness, contrast,
 saturation, hue, and color temperature resolve to ADLX custom color, and gamma
-resolves to the Windows ramp.
+resolves to the Windows ramp. Each ADLX operation reads every ADLX display's
+name and EDID first and resolves exactly one match through `AmdDisplaySelector`
+(#124): reliable EDID serial first (decoding hex-encoded VESA EDIDs with
+`DisplayRegistry.ParseMonitorEdid` and checking manufacturer/product-code
+consistency, with whole-token text fallback), then unique name match (excluding
+displays whose parsed EDID contradicts the requested display). Multiple or
+unreadable candidates fail closed with `AMD_DISPLAY_AMBIGUOUS` (and no match
+with `AMD_DISPLAY_NOT_FOUND`) before acquiring ADLX custom color; SDR Windows
+ramp gamma stays available unless restoring a baseline that already owns ADLX
+values.
 
 Provider handles are reacquired for operations rather than persisted across
 topology changes. Every write is validated and read back. The baseline manager

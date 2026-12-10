@@ -216,14 +216,21 @@ ownership tracking before it considers a replacement helper safe.
 - `VALUE_OUT_OF_RANGE`
 - `GAMMA_READ_FAILED`, `GAMMA_WRITE_FAILED`, `GAMMA_VERIFY_FAILED`
 - `NVIDIA_DISPLAY_NOT_FOUND`, `NVIDIA_VERIFY_FAILED`, `NVIDIA_RESTORE_FAILED`
-- `AMD_NOT_AVAILABLE`, `AMD_DISPLAY_NOT_FOUND`, `AMD_ADLX_FAILED`,
-  `AMD_VERIFY_FAILED`, `AMD_RESTORE_FAILED`
+- `AMD_NOT_AVAILABLE`, `AMD_DISPLAY_NOT_FOUND`, `AMD_DISPLAY_AMBIGUOUS`,
+  `AMD_ADLX_FAILED`, `AMD_VERIFY_FAILED`, `AMD_RESTORE_FAILED`
 - `BASELINE_OWNERSHIP_CHANGED`, `BASELINE_RESTORE_FAILED`, `COMMAND_FAILED`
 - `WINDOW_ENUMERATION_FAILED`
 
 Native failures are returned as errors and logged to stderr; they do not crash
 Electron. Unsupported controls are explicit capability results and never silent
 no-ops.
+
+`AMD_DISPLAY_NOT_FOUND` means no ADLX display matched the requested display's
+reliable EDID serial or name. `AMD_DISPLAY_AMBIGUOUS` (#124, additive in
+protocol v2) means more than one ADLX display matched, or an unreadable EDID or
+name prevented confirming a unique match. In both cases ADLX custom color is not
+acquired, ADLX controls report unsupported with that reason, and restoring a
+baseline with captured ADLX values fails with `BASELINE_RESTORE_FAILED`.
 
 ## TypeScript client surface
 

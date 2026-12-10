@@ -111,6 +111,26 @@ public sealed class CapabilityResolverTests
     }
 
     [Fact]
+    public void AmdWithAnUnmappableAdlxDisplayKeepsTheWindowsRampGammaInSdr()
+    {
+        // #124: an ambiguous ADLX lookup reports every ADLX control unsupported
+        // with the provider's reason. The ramp is addressed by GDI source.
+        const string reason = "ChromaShift cannot confirm which AMD display is Test display.";
+        var unmapped = new ProviderControlState(false, null, null, null, null, reason);
+        var capabilities = CapabilityResolver.Resolve(
+            Display(hdr: false, "amd"), true, null, new AmdDisplayState(unmapped, unmapped, unmapped, unmapped, unmapped));
+
+        Assert.All(
+            new[]
+            {
+                capabilities.Brightness, capabilities.Contrast,
+                capabilities.Saturation, capabilities.Hue, capabilities.ColorTemperature
+            },
+            control => Assert.Equal(new CapabilityDescriptor(false, "unknown", null, null, null, reason), control));
+        Assert.Equal(new CapabilityDescriptor(true, "windows", 0.3, 2.8, 1, null), capabilities.Gamma);
+    }
+
+    [Fact]
     public void IntelUnderHdrHasNoSupportedControl()
     {
         var unsupported = new ProviderControlState(false, null, null, null, null, "Display is not connected to an NVIDIA adapter.");

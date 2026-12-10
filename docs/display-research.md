@@ -186,6 +186,28 @@ re-gamma LUT is not used. `IADLXDisplayGamma.GetGammaRamp` returns `ADLX_FAIL`
 while the driver uses re-gamma coefficients, its default state, so the LUT is not
 capturable. The Windows ramp on the same display reads as the identity ramp.
 
+### AMD display mapping (#124)
+
+Before acquiring `IADLXDisplayCustomColor`, `AmdAdlxProvider` reads every ADLX
+display's name and EDID and selects a single target through `AmdDisplaySelector`:
+
+1. **Reliable EDID serial pass.** Hex-encoded raw VESA EDID strings (128+ bytes
+   with the standard `00 FF FF FF FF FF FF 00` header) are decoded with
+   `DisplayRegistry.ParseMonitorEdid`, matching reliable serial plus
+   manufacturer and product-code consistency (distinguishing shared serials
+   across manufacturers and two-cable endpoints with distinct product codes).
+   Non-hex EDID strings fall back to whole-token serial matching.
+2. **Unique name pass.** Runs when the serial pass finds no match, excluding any
+   ADLX display whose parsed EDID conflicts on manufacturer, product code, or
+   reliable serial.
+
+Unreadable fields never confirm a match and block a single positive match.
+Multiple or uncertain candidates fail closed with `AMD_DISPLAY_AMBIGUOUS`; no
+match fails with `AMD_DISPLAY_NOT_FOUND`. In both cases ADLX controls report
+unsupported while SDR Windows ramp gamma stays available (unless restoring a
+baseline that already captured ADLX state, which fails with
+`BASELINE_RESTORE_FAILED`). Multi-display AMD hardware remains unverified.
+
 ### AMD hardware record (#119)
 
 Owner host, 2026-11-20: Ryzen 9 9950X3D integrated AMD Radeon Graphics (RDNA 2,
