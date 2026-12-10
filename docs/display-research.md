@@ -252,8 +252,9 @@ panel. A lookup can still reach the wrong panel in these cases:
 - Windows omits the panel ADLX lists while ADLX omits the requested panel. Both
   must happen in the same lookup. For the serial pass, the two panels must also
   share the serial; for the name pass, the ADLX name must match.
-- Windows reports a different serial for that other panel than the one its ADLX
-  EDID text carries.
+- Windows reports a different serial, or none, for that other panel than the one
+  its ADLX EDID text carries. Treating a missing serial as shared would turn off
+  the serial pass beside every panel without one, such as many laptop screens.
 - The other panel shares the requested display's manufacturer and serial,
   Windows lists it on an unknown-vendor adapter, and ADLX lists it.
 
@@ -268,7 +269,10 @@ hardware record shows its text. If that text doesn't carry the Windows serial
 as a whole token, every AMD display on such a host fails closed. The whole-token
 match keeps a numeric serial from matching by chance inside hex-encoded EDID
 bytes. Hosts with one AMD-capable physical display, like the #119 and #122
-setups, can select through either pass.
+setups, can select through either pass, unless that display is connected to the
+AMD GPU by two cables. Then Windows lists two AMD outputs with the same serial,
+and both passes refuse with "Another AMD display in Windows reports the same
+serial."
 
 **Recovering a display that was matched by name.** A display whose ADLX values
 were captured through the name pass can't be restored while a second AMD-capable

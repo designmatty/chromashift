@@ -87,6 +87,24 @@ public sealed class AmdDisplaySelectorTests
     }
 
     [Fact]
+    public void ASharedSerialIsComparedTrimmedAndCaseInsensitively()
+    {
+        WindowsEndpoint[] topology =
+        [
+            Endpoint(Requested, "amd", serial: "ABCD1234"),
+            Endpoint("display:b", "amd", physicalId: "display:b", serial: " abcd1234 ")
+        ];
+        AdlxDisplayIdentity[] onlyTheOtherPanel = [new("Alpha 27", "Serial: abcd1234")];
+
+        var selection = AmdDisplaySelector.Evaluate(
+            "Alpha 27", RequestedEndpoint("ABCD1234"), onlyTheOtherPanel, topology, NotRead);
+
+        Assert.Null(selection.Index);
+        Assert.Equal(AmdDisplaySelector.SerialPass, selection.Pass);
+        Assert.Equal(AmdDisplaySelector.AmbiguousCode, selection.Failure!.Code);
+    }
+
+    [Fact]
     public void AnUnknownVendorEndpointSharesTheSerialOnlyAsAnotherPhysicalDisplay()
     {
         AdlxDisplayIdentity[] displays = [new("Odyssey G60SD", "Serial: HNAY301023")];
