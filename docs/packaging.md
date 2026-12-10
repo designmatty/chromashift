@@ -143,7 +143,8 @@ containment requirement and dedicated tests. Renderer windows remain sandboxed,
 deny all new windows and cross-document navigation, and use a production CSP that
 does not allow arbitrary WebSocket connections.
 
-The installer is per-user. Uninstall removes the application directory and its
+The installer defaults to a per-user install and also offers an elevated
+all-users install. Uninstall removes the application directory and its
 Start menu shortcut, but preserves Electron's user-data directory.
 `profiles.json` therefore remains outside the install directory and is not
 deleted by the NSIS uninstaller.

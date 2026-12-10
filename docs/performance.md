@@ -196,9 +196,10 @@ executable and DLL with the 7z `BCJ` filter instead of `BCJ2`. The installer's
 extractor cannot decode `BCJ2` reliably and can silently leave the main
 executable and DLLs uninstalled (electron-builder #9983, reproduced on the
 26.15.3 version ChromaShift used before). Configuration can't restore `BCJ2`.
-The owner accepted the larger download for an installer that always installs
-every binary and raised the installer budget from 90 MiB to 100 MiB on
-2026-12-09.
+The owner accepted the larger download to remove that decoder incompatibility
+and raised the installer budget from 90 MiB to 100 MiB on 2026-12-09. The
+per-user package smoke then confirmed that a clean install includes the
+executable, the DLLs and the helper.
 
 ## Current packaged runtime
 
@@ -245,8 +246,8 @@ provider failure at runtime, which is the wrong trade for display restoration.
 The partially trimmed, JIT-capable helper remains the smallest validated publish
 model.
 
-The remaining 285.43 MiB unpacked footprint is dominated by the 215.18 MiB Electron
-executable, followed by Chromium's 19.37 MiB license bundle, 10.37 MiB ICU data,
+The remaining unpacked footprint (298.67 MiB with Electron 43.8.6, measured
+2026-12-09) is dominated by the 228.19 MiB Electron executable, followed by Chromium's 19.37 MiB license bundle, 10.37 MiB ICU data,
 and the ANGLE/Chromium runtime used by the packaged app. Further material
 reduction is therefore a shell or Electron-runtime decision, not another
 application-asset cleanup. The existing Electron-versus-Tauri decision below
