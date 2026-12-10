@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { displaySettingsSchema } from './protocol.js'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, expectTypeOf, it } from 'vitest'
 import {
   baselineCaptureResultSchema,
   displayApplyRequestSchema,
@@ -14,7 +14,9 @@ import {
   nativeMessageSchema,
   nativeRequestSchema,
   restoreAllResultSchema,
-  systemInfoSchema
+  systemInfoSchema,
+  type Display,
+  type ForegroundApplication
 } from './protocol.js'
 
 describe('native protocol', () => {
@@ -38,6 +40,98 @@ describe('native protocol', () => {
       ).toEqual([application])
     }
   )
+  // #100: NativeJson omits null fields, so an unreadable process (elevated game,
+  // launcher or Task Manager) arrives without executable, path or monitor.
+  describe('foreground application from a process the helper cannot open', () => {
+    const unreadable = '{"pid":4242,"title":"Task Manager","windowClass":"TaskManagerWindow"}'
+    const readable =
+      '{"pid":42,"executable":"example.exe","path":"C:\\\\Example\\\\example.exe","title":"Example"}'
+    const parsedUnreadable = {
+      pid: 4242,
+      executable: null,
+      path: null,
+      title: 'Task Manager',
+      monitorDeviceName: null,
+      windowClass: 'TaskManagerWindow'
+    }
+
+    it('parses the changed event with the omitted fields as null', () => {
+      const event = nativeMessageSchema.parse(
+        JSON.parse(`{"event":"foregroundApplicationChanged","data":{"application":${unreadable}}}`)
+      )
+      expect('event' in event && foregroundApplicationChangedDataSchema.parse(event.data)).toEqual({
+        application: parsedUnreadable
+      })
+    })
+
+    it('parses the current snapshot with the omitted fields as null', () => {
+      expect(
+        foregroundCurrentResultSchema.parse(JSON.parse(`{"application":${unreadable}}`))
+      ).toEqual({ application: parsedUnreadable })
+      expect(foregroundCurrentResultSchema.parse(JSON.parse('{"application":null}'))).toEqual({
+        application: null
+      })
+    })
+
+    it('parses a current snapshot with no foreground window, written as an empty result', () => {
+      expect(foregroundCurrentResultSchema.parse(JSON.parse('{}'))).toEqual({ application: null })
+    })
+
+    it('still requires the application on the change event', () => {
+      expect(() => foregroundApplicationChangedDataSchema.parse({})).toThrow()
+    })
+
+    it('keeps the other entries of the running-application list', () => {
+      const { applications } = foregroundApplicationsResultSchema.parse(
+        JSON.parse(`{"applications":[${readable},${unreadable}]}`)
+      )
+      expect(applications).toEqual([
+        {
+          pid: 42,
+          executable: 'example.exe',
+          path: 'C:\\Example\\example.exe',
+          title: 'Example',
+          monitorDeviceName: null
+        },
+        parsedUnreadable
+      ])
+    })
+
+    it('keeps the parsed nullable types', () => {
+      expectTypeOf<ForegroundApplication['executable']>().toEqualTypeOf<string | null>()
+      expectTypeOf<ForegroundApplication['path']>().toEqualTypeOf<string | null>()
+      expectTypeOf<ForegroundApplication['monitorDeviceName']>().toEqualTypeOf<string | null>()
+      expectTypeOf<Display['manufacturer']>().toEqualTypeOf<string | null>()
+      expectTypeOf<Display['productCode']>().toEqualTypeOf<string | null>()
+      expectTypeOf<Display['serialNumber']>().toEqualTypeOf<string | null>()
+    })
+
+    it('still rejects a missing required field', () => {
+      expect(
+        foregroundApplicationChangedDataSchema.safeParse(JSON.parse('{"application":{"pid":1}}'))
+          .success
+      ).toBe(false)
+    })
+  })
+
+  it('reads a display without EDID identity fields as null', () => {
+    const display = displaySchema.parse(
+      JSON.parse(
+        '{"id":"display:one","physicalId":"display:one","name":"Panel",' +
+          '"windowsDisplayName":"\\\\\\\\.\\\\DISPLAY1","monitorDevicePath":"monitor-path",' +
+          '"adapter":{"id":"adapter","name":"GPU","vendor":"amd","deviceId":"device"},' +
+          '"connection":"Internal","primary":true,"hdr":false,"advancedColorSupported":false,' +
+          '"bitsPerColorChannel":8,"refreshRate":60}'
+      )
+    )
+    expect(display).toMatchObject({
+      windowsDisplayName: '\\\\.\\DISPLAY1',
+      manufacturer: null,
+      productCode: null,
+      serialNumber: null
+    })
+  })
+
   it('accepts the additive capture color mode and older captures without it', () => {
     const capture = { displayId: 'display:one', state: 'captured', gammaRampHash: 'original' }
     expect(baselineCaptureResultSchema.parse(capture)).toEqual(capture)

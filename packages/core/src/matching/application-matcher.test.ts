@@ -114,6 +114,17 @@ describe('application matching', () => {
     expect(findMatchingProfile([gaming], null)).toBeNull()
   })
 
+  it('never matches a process the helper could not identify', () => {
+    const unidentified = { executable: null, path: null }
+    const nameRule = { executableName: 'Game.exe' }
+    const pathRule = { executableName: 'Game.exe', executablePath: 'D:\\Games\\Game.exe' }
+    expect(matchApplicationRule(nameRule, unidentified)).toBeNull()
+    expect(matchApplicationRule(pathRule, unidentified)).toBeNull()
+    expect(
+      findMatchingProfile([profile('gaming', [nameRule, pathRule])], unidentified)
+    ).toBeNull()
+  })
+
   it('normalizes quoted and extended-length paths', () => {
     expect(normalizeExecutablePath('"\\\\?\\C:\\Games\\Game.exe"')).toBe(
       'c:\\games\\game.exe'
