@@ -115,7 +115,7 @@ public sealed class CapabilityResolverTests
     {
         // #124: an ambiguous ADLX lookup reports every ADLX control unsupported
         // with the provider's reason. The ramp is addressed by GDI source.
-        const string reason = "ADLX matches more than one AMD display to Test display.";
+        const string reason = "ChromaShift cannot confirm which AMD display is Test display.";
         var unmapped = new ProviderControlState(false, null, null, null, null, reason);
         var capabilities = CapabilityResolver.Resolve(
             Display(hdr: false, "amd"), true, null, new AmdDisplayState(unmapped, unmapped, unmapped, unmapped, unmapped));

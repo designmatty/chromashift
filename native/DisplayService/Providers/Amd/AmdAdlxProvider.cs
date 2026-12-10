@@ -1,24 +1,17 @@
 using System.Runtime.InteropServices;
-using System.Text.Json.Nodes;
 using ChromaShift.DisplayService.Core;
-using ChromaShift.DisplayService.Ipc;
 
 namespace ChromaShift.DisplayService.Providers.Amd;
 
-/// <summary>
-/// Every call names the display and the Windows enumeration (<c>topology</c>)
-/// that resolved it. The ADLX lookup checks a name match against that
-/// enumeration, so callers pass the list the descriptor came from (#124).
-/// </summary>
 internal interface IAmdColorProvider
 {
-    AmdDisplayState GetState(DisplayDescriptor display, IReadOnlyList<DisplayDescriptor> topology);
-    int SetBrightness(DisplayDescriptor display, IReadOnlyList<DisplayDescriptor> topology, double value);
-    int SetContrast(DisplayDescriptor display, IReadOnlyList<DisplayDescriptor> topology, double value);
-    int SetSaturation(DisplayDescriptor display, IReadOnlyList<DisplayDescriptor> topology, double value);
-    int SetHue(DisplayDescriptor display, IReadOnlyList<DisplayDescriptor> topology, double value);
-    int SetColorTemperature(DisplayDescriptor display, IReadOnlyList<DisplayDescriptor> topology, double value);
-    void Restore(DisplayDescriptor display, IReadOnlyList<DisplayDescriptor> topology, AmdDisplayState baseline);
+    AmdDisplayState GetState(DisplayDescriptor display);
+    int SetBrightness(DisplayDescriptor display, double value);
+    int SetContrast(DisplayDescriptor display, double value);
+    int SetSaturation(DisplayDescriptor display, double value);
+    int SetHue(DisplayDescriptor display, double value);
+    int SetColorTemperature(DisplayDescriptor display, double value);
+    void Restore(DisplayDescriptor display, AmdDisplayState baseline);
 }
 
 internal sealed class AmdAdlxProvider : IAmdColorProvider, IDisposable
@@ -34,18 +27,9 @@ internal sealed class AmdAdlxProvider : IAmdColorProvider, IDisposable
     private ulong? _fullVersion;
     private string? _initializationError;
     private bool _initialized;
-    private readonly Func<IReadOnlyList<DisplayDescriptor>> _windowsDisplays;
-    private readonly Action<JsonObject> _log;
-    private readonly Dictionary<string, string> _loggedSelections = new(StringComparer.Ordinal);
 
-    /// <param name="windowsDisplays">
-    /// Reads the Windows enumeration. Only the name pass calls it, once per
-    /// lookup, to confirm that Windows still shows a single AMD display.
-    /// </param>
-    internal AmdAdlxProvider(Func<IReadOnlyList<DisplayDescriptor>> windowsDisplays)
+    internal AmdAdlxProvider()
     {
-        _windowsDisplays = windowsDisplays;
-        _log = NativeLog.Write;
         try
         {
             _library = NativeLibrary.Load(LibraryName);
@@ -64,21 +48,6 @@ internal sealed class AmdAdlxProvider : IAmdColorProvider, IDisposable
         }
     }
 
-    /// <summary>
-    /// Test seam: binds an existing IADLXDisplayServices interface without loading
-    /// the ADLX runtime, so tests can drive the lookup through a synthetic vtable.
-    /// </summary>
-    internal AmdAdlxProvider(
-        IntPtr displayServices,
-        Func<IReadOnlyList<DisplayDescriptor>> windowsDisplays,
-        Action<JsonObject> log)
-    {
-        _windowsDisplays = windowsDisplays;
-        _log = log;
-        _displayServices = displayServices;
-        _initialized = true;
-    }
-
     internal AmdAdlxDiagnostics GetDiagnostics()
     {
         lock (_sync)
@@ -95,7 +64,7 @@ internal sealed class AmdAdlxProvider : IAmdColorProvider, IDisposable
         }
     }
 
-    public AmdDisplayState GetState(DisplayDescriptor display, IReadOnlyList<DisplayDescriptor> topology)
+    public AmdDisplayState GetState(DisplayDescriptor display)
     {
         if (display.Adapter.Vendor != "amd")
         {
@@ -110,7 +79,7 @@ internal sealed class AmdAdlxProvider : IAmdColorProvider, IDisposable
         {
             try
             {
-                return WithDisplay(display, topology, customColor => new AmdDisplayState(
+                return WithDisplay(display, customColor => new AmdDisplayState(
                     ReadControl(customColor, 11, 12, 13, "brightness"),
                     ReadControl(customColor, 15, 16, 17, "contrast"),
                     ReadControl(customColor, 7, 8, 9, "saturation"),
@@ -124,26 +93,26 @@ internal sealed class AmdAdlxProvider : IAmdColorProvider, IDisposable
         }
     }
 
-    public int SetBrightness(DisplayDescriptor display, IReadOnlyList<DisplayDescriptor> topology, double value) =>
-        SetControl(display, topology, value, 11, 12, 13, 14, "brightness", Centered(AmdControlMapping.NeutralBrightness));
-    public int SetContrast(DisplayDescriptor display, IReadOnlyList<DisplayDescriptor> topology, double value) =>
-        SetControl(display, topology, value, 15, 16, 17, 18, "contrast", Centered(AmdControlMapping.NeutralContrast));
-    public int SetSaturation(DisplayDescriptor display, IReadOnlyList<DisplayDescriptor> topology, double value) =>
-        SetControl(display, topology, value, 7, 8, 9, 10, "saturation", Centered(AmdControlMapping.NeutralSaturation));
-    public int SetHue(DisplayDescriptor display, IReadOnlyList<DisplayDescriptor> topology, double value) =>
-        SetControl(display, topology, value, 3, 4, 5, 6, "hue",
+    public int SetBrightness(DisplayDescriptor display, double value) =>
+        SetControl(display, value, 11, 12, 13, 14, "brightness", Centered(AmdControlMapping.NeutralBrightness));
+    public int SetContrast(DisplayDescriptor display, double value) =>
+        SetControl(display, value, 15, 16, 17, 18, "contrast", Centered(AmdControlMapping.NeutralContrast));
+    public int SetSaturation(DisplayDescriptor display, double value) =>
+        SetControl(display, value, 7, 8, 9, 10, "saturation", Centered(AmdControlMapping.NeutralSaturation));
+    public int SetHue(DisplayDescriptor display, double value) =>
+        SetControl(display, value, 3, 4, 5, 6, "hue",
             (normalized, range) => AmdControlMapping.MapHue(normalized, range.Minimum, range.Maximum, range.Step));
-    public int SetColorTemperature(DisplayDescriptor display, IReadOnlyList<DisplayDescriptor> topology, double value) =>
-        SetControl(display, topology, value, 19, 20, 21, 22, "color temperature", Centered(AmdControlMapping.NeutralColorTemperature));
+    public int SetColorTemperature(DisplayDescriptor display, double value) =>
+        SetControl(display, value, 19, 20, 21, 22, "color temperature", Centered(AmdControlMapping.NeutralColorTemperature));
 
     private static Func<double, AdlxIntRange, int> Centered(int neutral) =>
         (normalized, range) => AmdControlMapping.MapCentered(normalized, range.Minimum, range.Maximum, range.Step, neutral);
 
-    public void Restore(DisplayDescriptor display, IReadOnlyList<DisplayDescriptor> topology, AmdDisplayState baseline)
+    public void Restore(DisplayDescriptor display, AmdDisplayState baseline)
     {
         lock (_sync)
         {
-            WithDisplay(display, topology, customColor =>
+            WithDisplay(display, customColor =>
             {
                 RestoreControl(customColor, baseline.Brightness, 14, 13, "brightness");
                 RestoreControl(customColor, baseline.Contrast, 18, 17, "contrast");
@@ -162,7 +131,6 @@ internal sealed class AmdAdlxProvider : IAmdColorProvider, IDisposable
 
     private int SetControl(
         DisplayDescriptor display,
-        IReadOnlyList<DisplayDescriptor> topology,
         double normalizedValue,
         int supportSlot,
         int rangeSlot,
@@ -174,7 +142,7 @@ internal sealed class AmdAdlxProvider : IAmdColorProvider, IDisposable
         ValidateNormalized(normalizedValue, name);
         lock (_sync)
         {
-            return WithDisplay(display, topology, customColor =>
+            return WithDisplay(display, customColor =>
             {
                 var state = ReadControl(customColor, supportSlot, rangeSlot, getSlot, name);
                 if (!state.Supported || state.Min is null || state.Max is null)
@@ -194,16 +162,7 @@ internal sealed class AmdAdlxProvider : IAmdColorProvider, IDisposable
         }
     }
 
-    /// <summary>
-    /// Runs <paramref name="action"/> on the custom color interface of the one
-    /// ADLX display that maps to <paramref name="display"/>. Every ADLX display's
-    /// name and EDID are read first, and <see cref="AmdDisplaySelector"/> picks
-    /// one or fails with AMD_DISPLAY_AMBIGUOUS or AMD_DISPLAY_NOT_FOUND, so no
-    /// color state is read or written until exactly one display matches (#124).
-    /// Windows is read again only if the name pass needs it. The selection is
-    /// logged on failure, or after the action, so logging can't gate color access.
-    /// </summary>
-    private T WithDisplay<T>(DisplayDescriptor display, IReadOnlyList<DisplayDescriptor> topology, Func<IntPtr, T> action)
+    private T WithDisplay<T>(DisplayDescriptor display, Func<IntPtr, T> action)
     {
         if (!_initialized) throw new DisplayOperationException("AMD_NOT_AVAILABLE", _initializationError ?? "ADLX is not initialized.");
         Check(GetMethod<GetInterface>(_displayServices, 4)(_displayServices, out var list), "IADLXDisplayServices.GetDisplays");
@@ -211,7 +170,7 @@ internal sealed class AmdAdlxProvider : IAmdColorProvider, IDisposable
         try
         {
             var size = GetMethod<GetSize>(list, 3)(list);
-            var identities = new List<AdlxDisplayIdentity>();
+            var identities = new List<AdlxDisplayIdentity>(checked((int)size));
             for (uint index = 0; index < size; index++)
             {
                 Check(GetMethod<ListAt>(list, 11)(list, index, out var nativeDisplay), "IADLXDisplayList.At");
@@ -219,31 +178,7 @@ internal sealed class AmdAdlxProvider : IAmdColorProvider, IDisposable
                 identities.Add(new AdlxDisplayIdentity(TryGetString(nativeDisplay, 6), TryGetString(nativeDisplay, 7)));
             }
 
-            var resolving = Endpoints(topology);
-            var currentWindowsList = "notRead";
-            IReadOnlyList<WindowsEndpoint>? current = null;
-            var selection = AmdDisplaySelector.Evaluate(
-                display.Name,
-                Endpoint(display),
-                identities,
-                resolving,
-                () =>
-                {
-                    current = ReadCurrentEndpoints();
-                    currentWindowsList = current is null ? "unreadable" : "read";
-                    return current;
-                });
-            var selectionTopology = new Func<AmdSelectionTopology>(() => new(
-                AmdDisplaySelector.CountAmdCapableDisplays(resolving),
-                currentWindowsList,
-                current is null ? null : AmdDisplaySelector.CountAmdCapableDisplays(current)));
-            if (selection.Index is not { } selectedIndex)
-            {
-                LogSelection(display, identities, selectionTopology, selection);
-                throw selection.Failure!;
-            }
-
-            var selected = nativeDisplays[selectedIndex];
+            var selected = nativeDisplays[AmdDisplaySelector.Select(display, identities)];
             var customResult = GetMethod<GetDisplayInterface>(_displayServices, 16)(_displayServices, selected, out var customColor);
             if (!Succeeded(customResult)) customColor = IntPtr.Zero;
             try
@@ -253,58 +188,12 @@ internal sealed class AmdAdlxProvider : IAmdColorProvider, IDisposable
             finally
             {
                 Release(customColor);
-                LogSelection(display, identities, selectionTopology, selection);
             }
         }
         finally
         {
             foreach (var nativeDisplay in nativeDisplays) Release(nativeDisplay);
             Release(list);
-        }
-    }
-
-    private static WindowsEndpoint[] Endpoints(IReadOnlyList<DisplayDescriptor> topology) =>
-        topology.Select(Endpoint).ToArray();
-
-    private static WindowsEndpoint Endpoint(DisplayDescriptor display) =>
-        new(display.Id, display.PhysicalId, display.Adapter.Vendor, display.SerialNumber);
-
-    /// <summary>The fresh Windows enumeration for the name pass; null when the read fails.</summary>
-    private IReadOnlyList<WindowsEndpoint>? ReadCurrentEndpoints()
-    {
-        try
-        {
-            return Endpoints(_windowsDisplays());
-        }
-        catch
-        {
-            return null;
-        }
-    }
-
-    /// <summary>
-    /// Best-effort diagnostics: logs a display's first lookup, and again whenever
-    /// the entry changes apart from ADLX order. Electron re-reads capabilities
-    /// before every write, so repeats are not logged. Any exception is dropped,
-    /// so logging never changes a selection, a color write or a thrown error.
-    /// </summary>
-    private void LogSelection(
-        DisplayDescriptor display,
-        IReadOnlyList<AdlxDisplayIdentity> identities,
-        Func<AmdSelectionTopology> topology,
-        AmdDisplaySelection selection)
-    {
-        try
-        {
-            var entry = AmdDisplaySelectionLog.Create(display, identities, topology(), selection);
-            var signature = AmdDisplaySelectionLog.Signature(entry);
-            if (_loggedSelections.TryGetValue(display.Id, out var previous) && previous == signature) return;
-            _log(entry);
-            _loggedSelections[display.Id] = signature;
-        }
-        catch
-        {
-            // Diagnostics only.
         }
     }
 
@@ -392,7 +281,7 @@ internal sealed class AmdAdlxProvider : IAmdColorProvider, IDisposable
         return Marshal.PtrToStringUTF8(pointer) ?? string.Empty;
     }
 
-    /// <summary>Null when the read fails, so the selector treats the value as unknown.</summary>
+    /// <summary>Returns null when the ADLX string query fails, so the selector treats the value as unknown.</summary>
     private static string? TryGetString(IntPtr instance, int slot)
     {
         try

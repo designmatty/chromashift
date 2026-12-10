@@ -17,14 +17,13 @@ internal sealed class CapabilityResolver(
 
     internal const string AmdUnavailableReason = "AMD ADLX display state is unavailable.";
 
-    /// <param name="topology">The Windows enumeration that resolved <paramref name="display"/>.</param>
-    internal DisplayCapabilities Get(DisplayDescriptor display, IReadOnlyList<DisplayDescriptor> topology)
+    internal DisplayCapabilities Get(DisplayDescriptor display)
     {
         // The ramp probe is a GDI read; skip it under HDR, where the ramp controls stay SDR-only.
         var windowsGammaSupported = !display.Hdr && gamma.IsSupported(display.WindowsDisplayName);
         if (display.Adapter.Vendor == "amd")
         {
-            return Resolve(display, windowsGammaSupported, nvidiaState: null, amd.GetState(display, topology));
+            return Resolve(display, windowsGammaSupported, nvidiaState: null, amd.GetState(display));
         }
 
         return Resolve(display, windowsGammaSupported, nvidia.GetState(display), amdState: null);
@@ -82,8 +81,7 @@ internal sealed class CapabilityResolver(
     }
 
     internal NvidiaDisplayState GetNvidiaState(DisplayDescriptor display) => nvidia.GetState(display);
-    internal AmdDisplayState GetAmdState(DisplayDescriptor display, IReadOnlyList<DisplayDescriptor> topology) =>
-        amd.GetState(display, topology);
+    internal AmdDisplayState GetAmdState(DisplayDescriptor display) => amd.GetState(display);
     internal AmdAdlxDiagnostics GetAmdDiagnostics() => amd.GetDiagnostics();
 
     private static CapabilityDescriptor WindowsCapability(

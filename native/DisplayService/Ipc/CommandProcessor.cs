@@ -119,11 +119,11 @@ internal sealed class CommandProcessor(
                     var reports = new JsonArray();
                     foreach (var display in connectedDisplays)
                     {
-                        var amdState = capabilities.GetAmdState(display, connectedDisplays);
+                        var amdState = capabilities.GetAmdState(display);
                         reports.Add((JsonNode?)new JsonObject
                         {
                             ["displayId"] = display.Id,
-                            ["capabilities"] = NativeJson.ToNode(capabilities.Get(display, connectedDisplays)),
+                            ["capabilities"] = NativeJson.ToNode(capabilities.Get(display)),
                             ["nativeState"] = NativeStateNode(capabilities.GetNvidiaState(display), amdState)
                         });
                     }
@@ -154,11 +154,10 @@ internal sealed class CommandProcessor(
             case "display.capabilities":
                 {
                     var displayId = GetParameters<DisplayRequest>(request).DisplayId;
-                    var topology = displays.List();
-                    var display = topology.SingleOrDefault(candidate => candidate.Id == displayId)
+                    var display = displays.List().SingleOrDefault(candidate => candidate.Id == displayId)
                         ?? throw new DisplayOperationException("DISPLAY_NOT_FOUND", $"Display not found: {displayId}");
-                    var amdState = capabilities.GetAmdState(display, topology);
-                    var resolvedCapabilities = NativeJson.ToNode(capabilities.Get(display, topology));
+                    var amdState = capabilities.GetAmdState(display);
+                    var resolvedCapabilities = NativeJson.ToNode(capabilities.Get(display));
                     if (_capabilityLog.ShouldLog(displayId, resolvedCapabilities))
                     {
                         await NativeLog.WriteAsync(new JsonObject

@@ -145,47 +145,13 @@ The TypeScript and native test suites cover these contracts:
   restore-all routes. The production lifecycle loop is exercised through EOF,
   parent exit and watchdog expiry with fake providers and an HDR display,
   including a baseline captured and applied under HDR.
-- #124 ADLX display selection:
-  - The serial pass, with no extra Windows read. Covered:
-    - unusable serials, a shared serial with one distinguishing name, unreadable
-      EDIDs and whole-token matching;
-    - a serial reported by another AMD-vendor endpoint, with or without the same
-      physical ID, or by an unknown-vendor endpoint of another physical display,
-      refused without trying the name;
-    - a same-panel unknown-vendor or NVIDIA endpoint with the serial, which
-      doesn't block.
-  - The name pass works only in a single-AMD-display world. It is refused when
-    ADLX lists more than one display, when either Windows enumeration has
-    another AMD-vendor endpoint (even with the requested physical ID) or an
-    unknown-vendor endpoint of another physical display, or lacks the requested
-    endpoint, and when the fresh read fails. NVIDIA, Intel and same-panel
-    unknown-vendor endpoints don't block. No confirmed match is not found.
-  - A synthetic ADLX vtable drives the production provider and baseline manager.
-    Four re-review fixtures are covered:
-    - a peer that leaves Windows between reads;
-    - an unknown-vendor peer with a fallback name and no serial;
-    - two manufacturers' panels sharing a serial while ADLX lists only the other
-      one;
-    - two panels sharing a physical ID while ADLX lists only the other one.
-
-    In each, no custom color is obtained, the restore fails with
-    `BASELINE_RESTORE_FAILED`, and the baseline is kept. A second AMD monitor
-    added after a name-pass capture blocks restore and strict restore-all until
-    it is removed, and restore then succeeds.
-
-  - A serial restore makes no Windows read beyond resolving the display, and
-    survives a failing one. A name restore fails closed when the fresh read
-    fails, and succeeds on retry.
-  - The #119 VG278 and #122 G60SD configurations select their ADLX display, the
-    G60SD beside its own DP endpoint on NVIDIA or an unknown adapter, through
-    either pass.
-  - Logging: a throwing log writer changes no selection, restore or error.
-    Success is logged after the color action, repeats are dropped whatever the
-    ADLX order, and the entry has no ADLX name, EDID text or serial. Every
-    acquired interface is released.
-  - An ADLX lookup that fails after capture reports `BASELINE_RESTORE_FAILED`
-    for restore and apply with no ADLX write. One that fails at capture leaves
-    ADLX unwritable while Windows ramp gamma still applies.
+- #124 ADLX display selection (`AmdDisplaySelectorTests`, `CapabilityResolverTests`,
+  `HdrDisplaySafetyTests`): hex-encoded VESA EDID decoding (128/256-byte, ASCII
+  and numeric serials), shared-serial manufacturer/product-code disambiguation,
+  two-cable product-code disambiguation, serial-conflict exclusion from name
+  fallback, plain-text whole-token matching, unreadable-field ambiguity fail-closed,
+  SDR Windows ramp retention on capture-time lookup failure, and
+  `BASELINE_RESTORE_FAILED` with zero ADLX writes on post-capture lookup failure.
 
 `fixtures/gamma-envelope.json` is shared by the core, native-client, website,
 and C# tests. It covers both sides of the brightness boundaries 6/7, 29/30,
@@ -769,9 +735,7 @@ in `display-research.md`. Package and runtime measurements live in
 
 Not hardware-verified:
 
-- AMD writes on a discrete Radeon card, and AMD-driven multi-monitor behavior,
-  including the #124 rule that a host with several AMD-capable displays maps
-  them to ADLX only by EDID serial
+- AMD writes on a discrete Radeon card, and AMD-driven multi-monitor behavior
 - The NVIDIA watchdog and real restore-failure paths under HDR
 - mixed-GPU display control
 - suspend and resume, lock and unlock, refresh-rate and primary-display changes

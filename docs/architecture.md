@@ -29,34 +29,16 @@ baseline restoration. It resolves controls independently. On the tested NVIDIA
 display, brightness/contrast/gamma resolve to the Windows ramp provider while
 saturation/hue resolve to NVIDIA. On AMD displays, brightness, contrast,
 saturation, hue, and color temperature resolve to ADLX custom color, and gamma
-resolves to the Windows ramp.
-
-Each ADLX operation maps the requested display to exactly one ADLX display
-before it obtains ADLX custom color (#124). Callers pass the Windows enumeration
-that resolved the display.
-
-- A usable EDID serial decides first, without reading Windows again. It must
-  occur as a whole token in exactly one ADLX EDID, and no other AMD-capable
-  endpoint in the resolving enumeration may report it.
-- Otherwise a name match decides only in a single-AMD-display world. ADLX must
-  list exactly one display and its name must match. Two Windows enumerations,
-  the resolving one and one fresh read, must each have the requested endpoint as
-  the only AMD-vendor endpoint, and no unknown-vendor endpoint of another
-  physical display.
-- No confirmed match is `AMD_DISPLAY_NOT_FOUND`. A match that can't be confirmed
-  as unique, a serial another endpoint reports, a multi-AMD host, or an
-  unreadable fresh Windows read is `AMD_DISPLAY_AMBIGUOUS`.
-
-Either way the ADLX controls report unsupported. On a host with two or more
-AMD-capable displays, including USB, DisplayLink or virtual displays on an
-adapter Windows can't name, only displays that the serial pass identifies get
-ADLX controls.
-
-SDR gamma is addressed by GDI source and stays available. It applies when the
-baseline holds only the Windows ramp. If the baseline already holds ADLX values,
-every profile write restores them first. The lookup failure then fails that
-restore with `BASELINE_RESTORE_FAILED`, which blocks profile writes, gamma
-included. See the AMD display mapping section of `display-research.md`.
+resolves to the Windows ramp. Each ADLX operation reads every ADLX display's
+name and EDID first and resolves exactly one match through `AmdDisplaySelector`
+(#124): reliable EDID serial first (decoding hex-encoded VESA EDIDs with
+`DisplayRegistry.ParseMonitorEdid` and checking manufacturer/product-code
+consistency, with whole-token text fallback), then unique name match (excluding
+displays whose parsed EDID contradicts the requested display). Multiple or
+unreadable candidates fail closed with `AMD_DISPLAY_AMBIGUOUS` (and no match
+with `AMD_DISPLAY_NOT_FOUND`) before acquiring ADLX custom color; SDR Windows
+ramp gamma stays available unless restoring a baseline that already owns ADLX
+values.
 
 Provider handles are reacquired for operations rather than persisted across
 topology changes. Every write is validated and read back. The baseline manager

@@ -16,14 +16,7 @@ reconnects, helper recovery, and exact restoration.
 
 AMD support uses AMD's official ADLX API. It is verified on an integrated Radeon
 GPU display, in SDR and with HDR on; discrete Radeon cards and several AMD-driven
-displays remain hardware-unverified. With two or more displays on AMD or
-unidentified adapters, such as USB, DisplayLink or virtual displays, ChromaShift
-offers AMD color controls only on a display it can identify by its EDID serial
-in AMD's display list. It turns them off for the others rather than guess by
-name. An AMD display can't be restored while another such display is connected
-if ChromaShift identified it only by name, or if the other display is the same
-monitor on a second AMD cable. ChromaShift then shows Safety blocked. Disconnect
-the other display or cable, then use Retry or the emergency shortcut.
+displays remain hardware-unverified.
 Intel and unknown adapters are detected but do not have vendor color providers.
 See [display research](docs/display-research.md) for the tested hardware and
 known limits.

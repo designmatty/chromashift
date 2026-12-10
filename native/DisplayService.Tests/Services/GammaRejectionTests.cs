@@ -215,12 +215,12 @@ public sealed class GammaRejectionTests
 
     private sealed class FakeAmd : IAmdColorProvider
     {
-        public AmdDisplayState GetState(DisplayDescriptor display, IReadOnlyList<DisplayDescriptor> topology) => new(Unsupported, Unsupported, Unsupported, Unsupported, Unsupported);
-        public int SetBrightness(DisplayDescriptor display, IReadOnlyList<DisplayDescriptor> topology, double value) => throw new InvalidOperationException("Unexpected write");
-        public int SetContrast(DisplayDescriptor display, IReadOnlyList<DisplayDescriptor> topology, double value) => throw new InvalidOperationException("Unexpected write");
-        public int SetSaturation(DisplayDescriptor display, IReadOnlyList<DisplayDescriptor> topology, double value) => throw new InvalidOperationException("Unexpected write");
-        public int SetHue(DisplayDescriptor display, IReadOnlyList<DisplayDescriptor> topology, double value) => throw new InvalidOperationException("Unexpected write");
-        public int SetColorTemperature(DisplayDescriptor display, IReadOnlyList<DisplayDescriptor> topology, double value) => throw new InvalidOperationException("Unexpected write");
-        public void Restore(DisplayDescriptor display, IReadOnlyList<DisplayDescriptor> topology, AmdDisplayState baseline) => throw new InvalidOperationException("Unexpected restore");
+        public AmdDisplayState GetState(DisplayDescriptor display) => new(Unsupported, Unsupported, Unsupported, Unsupported, Unsupported);
+        public int SetBrightness(DisplayDescriptor display, double value) => throw new InvalidOperationException("Unexpected write");
+        public int SetContrast(DisplayDescriptor display, double value) => throw new InvalidOperationException("Unexpected write");
+        public int SetSaturation(DisplayDescriptor display, double value) => throw new InvalidOperationException("Unexpected write");
+        public int SetHue(DisplayDescriptor display, double value) => throw new InvalidOperationException("Unexpected write");
+        public int SetColorTemperature(DisplayDescriptor display, double value) => throw new InvalidOperationException("Unexpected write");
+        public void Restore(DisplayDescriptor display, AmdDisplayState baseline) => throw new InvalidOperationException("Unexpected restore");
     }
 }

@@ -63,7 +63,7 @@ foreach (var display in displays.List())
 }
 var gamma = new WindowsGammaProvider();
 using var nvidia = new NvidiaColorProvider();
-using var amd = new AmdAdlxProvider(displays.List);
+using var amd = new AmdAdlxProvider();
 var baselines = new BaselineManager(displays, gamma, nvidia, amd);
 var capabilities = new CapabilityResolver(gamma, nvidia, amd);
 using var heartbeat = new HeartbeatWatchdog(TimeSpan.FromSeconds(10));

@@ -673,8 +673,8 @@ public sealed class HdrDisplaySafetyTests
     [InlineData("AMD_DISPLAY_NOT_FOUND", true)]
     public void AdlxLookupFailureAfterCaptureIsARestoreFailureAndWritesNoAdlxValue(string code, bool hdr)
     {
-        // #124: the baseline was captured while one AMD display was connected; a
-        // second display with the same identity then makes the ADLX lookup fail.
+        // #124: the baseline was captured while the ADLX display mapped cleanly;
+        // a later lookup failure refuses restore/apply without writing ADLX.
         var fixture = new Fixture("amd");
         fixture.Displays.Current = fixture.Displays.Current with { Hdr = hdr };
         fixture.Manager.Capture(fixture.Displays.Current.Id);
@@ -694,7 +694,6 @@ public sealed class HdrDisplaySafetyTests
         Assert.DoesNotContain(fixture.Calls, call => call.StartsWith("amd:", StringComparison.Ordinal));
         Assert.Equal(1, fixture.Manager.Count);
 
-        // Retry succeeds once the lookup maps one display again.
         fixture.Amd.LookupFailure = null;
         fixture.Manager.Restore(fixture.Displays.Current.Id);
         Assert.Equal(0, fixture.Manager.Count);
@@ -714,10 +713,8 @@ public sealed class HdrDisplaySafetyTests
         Assert.Equal(Ramp(250).GetHash(), captured["gammaRampHash"]!.GetValue<string>());
         Assert.Equal("CAPABILITY_UNSUPPORTED", Assert.Throws<DisplayOperationException>(() =>
             fixture.Manager.Apply(fixture.Displays.Current.Id, new DisplaySettings(60, null, null, null, null, null))).Code);
-        // Only the captured ramp was written back.
         Assert.All(fixture.Gamma.Writes, hash => Assert.Equal(Ramp(250).GetHash(), hash));
 
-        // The ramp is addressed by GDI source, not through the ADLX lookup.
         var applied = fixture.Manager.Apply(fixture.Displays.Current.Id, new DisplaySettings(null, null, 1.2, null, null, null));
         Assert.Equal(
             GammaRampTransform.Apply(Ramp(250), new GammaSettings(null, null, 1.2)).GetHash(),
@@ -980,45 +977,36 @@ public sealed class HdrDisplaySafetyTests
         internal bool IgnoreColorWrite;
         /// <summary>The named setter writes, then its read-back fails, as AmdAdlxProvider reports.</summary>
         internal string? FailSet;
-        /// <summary>
-        /// The ADLX display lookup fails with this code, as AmdAdlxProvider reports
-        /// it: reads come back unsupported with the reason, and setters and
-        /// Restore throw before any ADLX color read or write.
-        /// </summary>
         internal string? LookupFailure;
-        public AmdDisplayState GetState(DisplayDescriptor display, IReadOnlyList<DisplayDescriptor> topology)
+        public AmdDisplayState GetState(DisplayDescriptor display)
         {
             if (display.Adapter.Vendor != "amd") return new(Unsupported, Unsupported, Unsupported, Unsupported, Unsupported);
             if (LookupFailure is null) return Current;
             var reason = new ProviderControlState(false, null, null, null, null, $"{LookupFailure}: lookup failed");
             return new(reason, reason, reason, reason, reason);
         }
-        public int SetBrightness(DisplayDescriptor display, IReadOnlyList<DisplayDescriptor> topology, double value) =>
+        public int SetBrightness(DisplayDescriptor display, double value) =>
             Set("brightness", value, target => Current = Current with { Brightness = Control(target) });
-        public int SetContrast(DisplayDescriptor display, IReadOnlyList<DisplayDescriptor> topology, double value) =>
+        public int SetContrast(DisplayDescriptor display, double value) =>
             Set("contrast", value, target => Current = Current with { Contrast = Control(target) });
-        public int SetSaturation(DisplayDescriptor display, IReadOnlyList<DisplayDescriptor> topology, double value) =>
+        public int SetSaturation(DisplayDescriptor display, double value) =>
             Set("saturation", value, target => Current = Current with { Saturation = Control(target) });
-        public int SetHue(DisplayDescriptor display, IReadOnlyList<DisplayDescriptor> topology, double value) =>
+        public int SetHue(DisplayDescriptor display, double value) =>
             Set("hue", value, target => Current = Current with { Hue = Control(target) });
-        public int SetColorTemperature(DisplayDescriptor display, IReadOnlyList<DisplayDescriptor> topology, double value) =>
+        public int SetColorTemperature(DisplayDescriptor display, double value) =>
             Set("colorTemperature", value, target => Current = Current with { ColorTemperature = Control(target) });
         private int Set(string name, double value, Action<int> write)
         {
-            ThrowIfLookupFails();
+            if (LookupFailure is not null) throw new DisplayOperationException(LookupFailure, "lookup failed");
             calls.Add($"amd:set:{name}");
             var target = (int)Math.Round(value);
             write(target);
             if (FailSet == name) throw new DisplayOperationException("AMD_VERIFY_FAILED", $"{name} read-back mismatch");
             return target;
         }
-        private void ThrowIfLookupFails()
+        public void Restore(DisplayDescriptor display, AmdDisplayState baseline)
         {
             if (LookupFailure is not null) throw new DisplayOperationException(LookupFailure, "lookup failed");
-        }
-        public void Restore(DisplayDescriptor display, IReadOnlyList<DisplayDescriptor> topology, AmdDisplayState baseline)
-        {
-            ThrowIfLookupFails();
             calls.Add("amd:restore");
             if (FailWrite) throw new DisplayOperationException("AMD_RESTORE_FAILED", "write failed");
             Current = baseline with { Brightness = IgnoreColorWrite ? Current.Brightness : baseline.Brightness };

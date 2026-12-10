@@ -188,137 +188,25 @@ capturable. The Windows ramp on the same display reads as the identity ramp.
 
 ### AMD display mapping (#124)
 
-Each ADLX operation reads every ADLX display's name and EDID text, then maps the
-requested Windows display to exactly one ADLX display before it obtains the ADLX
-custom color interface. Every caller passes the Windows enumeration that
-resolved the requested display.
+Before acquiring `IADLXDisplayCustomColor`, `AmdAdlxProvider` reads every ADLX
+display's name and EDID and selects a single target through `AmdDisplaySelector`:
 
-**AMD-capable endpoints.** Both passes count the other displays in a Windows
-enumeration that ADLX could also list:
+1. **Reliable EDID serial pass.** Hex-encoded raw VESA EDID strings (128+ bytes
+   with the standard `00 FF FF FF FF FF FF 00` header) are decoded with
+   `DisplayRegistry.ParseMonitorEdid`, matching reliable serial plus
+   manufacturer and product-code consistency (distinguishing shared serials
+   across manufacturers and two-cable endpoints with distinct product codes).
+   Non-hex EDID strings fall back to whole-token serial matching.
+2. **Unique name pass.** Runs when the serial pass finds no match, excluding any
+   ADLX display whose parsed EDID conflicts on manufacturer, product code, or
+   reliable serial.
 
-- AMD-vendor endpoints count one by one, even when they share the requested
-  display's physical ID. A physical ID hashes manufacturer and serial, and two
-  different panels can share both.
-- Unknown-vendor endpoints count only when their physical ID differs from the
-  requested display's. That includes USB, DisplayLink, indirect and virtual
-  display adapters, whose vendor Windows doesn't name.
-- NVIDIA and Intel endpoints never count. So the G60SD's NVIDIA DP endpoint
-  beside its AMD HDMI endpoint doesn't block, and neither does a same-panel DP
-  endpoint whose adapter Windows can't name.
-
-1. **Serial pass.** It reads no Windows enumeration beyond the resolving one.
-   Usable serials follow the physical-identity rule: at least four characters,
-   not all zeros, and not a placeholder such as `0` or `Unknown`. The serial may
-   be the EDID serial descriptor text or the decimal form of the numeric EDID
-   serial. If the requested display's serial is usable, the pass checks two
-   things:
-   - **Another endpoint reports the serial.** If another AMD-capable endpoint
-     in the resolving enumeration reports the same serial (trimmed,
-     case-insensitive), the result is `AMD_DISPLAY_AMBIGUOUS`, and the name
-     pass is not tried.
-   - **Which ADLX EDIDs carry the serial.** Otherwise the ADLX displays whose
-     EDID text contains the serial as a whole token are counted:
-     - Exactly one such display, and no ADLX display with an unreadable EDID:
-       that display is selected.
-     - Two or more, or one plus an unreadable EDID: `AMD_DISPLAY_AMBIGUOUS`.
-       The name is not consulted.
-     - None, even with unreadable EDIDs: the name pass decides.
-2. **Name pass.** A name can't prove identity when more than one AMD-capable
-   display exists, so the name pass works only in a single-AMD-display world.
-   - No ADLX display has a readable name that equals, or is contained in, the
-     Windows name: `AMD_DISPLAY_NOT_FOUND`.
-   - Otherwise every one of these must hold, or the pass fails with
-     `AMD_DISPLAY_AMBIGUOUS`:
-     - ADLX lists exactly one display, and that is the name match.
-     - In the Windows enumeration that resolved the requested display, the
-       requested endpoint is the only AMD-vendor endpoint, and no
-       unknown-vendor endpoint has another physical ID.
-     - One fresh Windows enumeration, read once and only now, succeeds and shows
-       the same.
-
-An unreadable field never confirms a match. Windows and ADLX are enumerated
-separately, so either can briefly omit a display during a hotplug or driver
-transition. The rules above close the cases where Windows still lists the other
-panel. Before #124 the first name or serial match was used, so two AMD displays
-of the same model could share one display's ADLX controls.
-
-**Residual risk.** Both passes assume that every panel ADLX lists also appears
-in the resolving Windows enumeration. It must be an AMD-vendor endpoint, or an
-unknown-vendor endpoint of another physical display, and Windows must report the
-same serial that its ADLX EDID text carries. The serial pass relies on this to
-treat a serial no other listed endpoint reports as belonging to the requested
-panel. A lookup can still reach the wrong panel in these cases:
-
-- Windows omits the panel ADLX lists while ADLX omits the requested panel. Both
-  must happen in the same lookup. For the serial pass, the two panels must also
-  share the serial; for the name pass, the ADLX name must match.
-- Windows reports a different serial, or none, for that other panel than the one
-  its ADLX EDID text carries. Treating a missing serial as shared would turn off
-  the serial pass beside every panel without one, such as many laptop screens.
-- The other panel shares the requested display's manufacturer and serial,
-  Windows lists it on an unknown-vendor adapter, and ADLX lists it.
-
-A validated adapter and target association between ADLX and Windows would
-close these; ChromaShift doesn't have one.
-
-**What this means.** On a host with two or more AMD-capable physical displays,
-an AMD display gets ADLX color controls only when the serial pass identifies it.
-That includes one AMD display beside a USB, DisplayLink or virtual display.
-ADLX documents `IADLXDisplay::EDID` only as a zero-terminated buffer, and no
-hardware record shows its text. If that text doesn't carry the Windows serial
-as a whole token, every AMD display on such a host fails closed. The whole-token
-match keeps a numeric serial from matching by chance inside hex-encoded EDID
-bytes. Hosts with one AMD-capable physical display, like the #119 and #122
-setups, can select through either pass, unless that display is connected to the
-AMD GPU by two cables. Then Windows lists two AMD outputs with the same serial,
-and both passes refuse with "Another AMD display in Windows reports the same
-serial."
-
-**Recovering a display that was matched by name.** A display whose ADLX values
-were captured through the name pass can't be restored while a second AMD-capable
-display is connected. That includes another AMD monitor, or a USB, DisplayLink
-or virtual display. Every restore then fails with `BASELINE_RESTORE_FAILED`:
-the next profile write, Retry, restore-all, the emergency shortcut, and
-shutdown. ChromaShift shows Safety blocked. The display keeps its profile
-output, and ChromaShift keeps the captured original settings for the next
-attempt. To recover, disconnect the other display, then use Retry or the
-emergency shortcut.
-
-When the lookup fails, the ADLX controls report unsupported with the failure as
-their reason. Gamma remains a Windows-ramp capability in SDR, because the ramp
-is addressed by GDI source. Gamma applies when the display's baseline holds only
-the Windows ramp, because the baseline was captured while the lookup failed. If
-the baseline already holds ADLX values, every profile write restores the
-baseline first. That restore fails with `BASELINE_RESTORE_FAILED` and blocks
-profile writes, gamma included, until the lookup succeeds.
-
-The helper logs selection diagnostics once the selector has decided. A failure
-is logged as `AmdDisplaySelectionFailed`, at warning level, before the error is
-raised. A success is logged as `AmdDisplaySelected`, at information level, after
-the color action finishes. A display is logged the first time, and again when
-its summary changes; the order in which ADLX lists displays is ignored. A
-failure in `IADLXDisplayServices.GetDisplays` or `IADLXDisplayList.At` happens
-before selection and isn't logged this way. Logging is best effort: an exception
-while writing is dropped, and it never changes the selection, the color write or
-the error. The entry gives:
-
-- the pass that decided, the selected ADLX position, the failure code and
-  reason, and whether the requested display's serial is usable;
-- the ADLX display count, and the number of AMD-capable displays in the
-  resolving Windows enumeration: AMD-vendor endpoints one by one, plus
-  unknown-vendor displays that share no AMD endpoint's physical ID, so a
-  single-AMD host shows 1;
-- whether the fresh enumeration was `notRead`, `unreadable` or `read`, and its
-  AMD-capable count;
-- for each ADLX display, whether its name was readable and matches, its EDID
-  form (`unreadable`, `empty`, `hex` or `text`) and length, whether the serial
-  occurs in it as a whole token, next to a letter or digit, or not at all, and
-  the class of the character on each side of its first occurrence (letter,
-  digit, whitespace, control, punctuation or edge).
-
-The entry logs no ADLX name, no EDID content and no serial. A peer's identity can
-change without changing the summary. Same-model AMD multi-display behavior is
-hardware-unverified.
+Unreadable fields never confirm a match and block a single positive match.
+Multiple or uncertain candidates fail closed with `AMD_DISPLAY_AMBIGUOUS`; no
+match fails with `AMD_DISPLAY_NOT_FOUND`. In both cases ADLX controls report
+unsupported while SDR Windows ramp gamma stays available (unless restoring a
+baseline that already captured ADLX state, which fails with
+`BASELINE_RESTORE_FAILED`). Multi-display AMD hardware remains unverified.
 
 ### AMD hardware record (#119)
 
@@ -462,10 +350,7 @@ post-release work.
   LGPL-3.0 wrapper. The packaging contract is compliant, but driver compatibility
   remains a risk.
 - AMD is verified only on an integrated RDNA 2 display, in SDR and under HDR.
-  Discrete Radeon cards and several AMD-driven displays remain unverified. With
-  two or more AMD-capable physical displays, an AMD display gets ADLX color
-  controls only when its EDID serial identifies it in ADLX; otherwise it fails
-  closed (#124). That path is hardware-unverified.
+  Discrete Radeon cards and several AMD-driven displays remain unverified.
 - The G60SD endpoint IDs are verified independently across DisplayPort and HDMI
   reconnect, and both map to one hardware-verified physical profile ID. Panels
   without trustworthy EDID serials intentionally remain endpoint-specific; other

@@ -204,32 +204,12 @@ Native failures are returned as errors and logged to stderr; they do not crash
 Electron. Unsupported controls are explicit capability results and never silent
 no-ops.
 
-`AMD_DISPLAY_NOT_FOUND` means no ADLX display confirms a match: no EDID carries
-the requested display's usable serial, and no readable ADLX name matches its
-Windows name.
-
-`AMD_DISPLAY_AMBIGUOUS` (#124) means a match exists but can't be confirmed as
-unique. That covers any of these:
-
-- another AMD-capable endpoint in the resolving Windows enumeration reports the
-  requested display's usable serial;
-- the serial occurs in more than one ADLX EDID, or in one while another EDID is
-  unreadable;
-- a name match decides while ADLX lists more than one display;
-- either Windows enumeration lacks the requested endpoint, lists another
-  AMD-vendor endpoint, or lists an unknown-vendor endpoint of another physical
-  display;
-- the fresh Windows enumeration for a name match could not be read.
-
-In both cases the provider refuses ADLX color access for that display: it never
-obtains the custom color interface. The ADLX controls report unsupported with
-the message as their reason, and a restore that needs ADLX reports
-`BASELINE_RESTORE_FAILED`.
-
-The code was added within protocol version 2. Error codes are open strings. The
-native client passes any code through as a string on `NativeServiceError`.
-Electron's product IPC maps a native code it does not recognize to a generic
-`OPERATION_FAILED` result.
+`AMD_DISPLAY_NOT_FOUND` means no ADLX display matched the requested display's
+reliable EDID serial or name. `AMD_DISPLAY_AMBIGUOUS` (#124, additive in
+protocol v2) means more than one ADLX display matched, or an unreadable EDID or
+name prevented confirming a unique match. In both cases ADLX custom color is not
+acquired, ADLX controls report unsupported with that reason, and restoring a
+baseline with captured ADLX values fails with `BASELINE_RESTORE_FAILED`.
 
 ## TypeScript client surface
 
