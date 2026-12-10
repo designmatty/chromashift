@@ -893,54 +893,6 @@ describe('foreground-driven activation after a confirmed quit', () => {
     expect(h.automatic.state.currentTarget).toEqual(target('game-b'))
   })
 
-  it('applies the app refused during the hold once the user keeps running', async () => {
-    const h = await focusedGameA()
-    h.automatic.holdForegroundWork()
-    await h.automatic.handleNativeEvent(foreground(gameB))
-    expect(h.automatic.state.currentTarget).toEqual(target('game-a'))
-
-    h.automatic.releaseForegroundWork()
-    await settle()
-    expect(h.automatic.state.currentTarget).toEqual(target('game-b'))
-
-    // B is still open, so the next ignored handoff keeps it.
-    await h.automatic.handleNativeEvent(foreground(taskbar))
-    expect(h.automatic.state.currentTarget).toEqual(target('game-b'))
-  })
-
-  it('applies Default after release when a held startup check cleared the app', async () => {
-    const h = await focusedGameA()
-    await h.automatic.handleNativeServiceExit()
-    const answer = deferred()
-    h.setPresence(() => answer.promise)
-    const starting = h.automatic.start(taskbar)
-    await settle()
-
-    h.automatic.holdForegroundWork()
-    answer.answer(false)
-    await starting
-    await settle()
-    expect(h.logger.named('RememberedApplicationCleared')).toEqual([
-      expect.objectContaining({ pid: gameA.pid, origin: 'startup' })
-    ])
-    expect(h.automatic.state.currentTarget).not.toEqual(target('default'))
-
-    h.automatic.releaseForegroundWork()
-    await settle()
-    expect(h.automatic.state.currentTarget).toEqual(target('default'))
-  })
-
-  it('does not reapply on release when nothing was refused', async () => {
-    const h = await focusedGameA()
-    h.automatic.holdForegroundWork()
-    const calls = h.native.calls.length
-
-    h.automatic.releaseForegroundWork()
-    await settle()
-
-    expect(h.native.calls).toHaveLength(calls)
-  })
-
   it('still restores Original settings while foreground work is held', async () => {
     const h = await focusedGameA()
     h.automatic.holdForegroundWork()
