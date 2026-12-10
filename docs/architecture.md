@@ -118,6 +118,9 @@ Electron main composes that domain layer with the native client. It stores
 configuration atomically at `profiles.json` under Electron's user-data directory
 and validates the complete document before automatic activation is enabled.
 Foreground events received during startup are buffered until validation finishes.
+ChromaShift's own windows and Windows shell surfaces keep the remembered
+foreground application only while its process still has a window, checked
+through the helper's `foreground.windowPresent`; see `docs/core-domain.md`.
 Invalid persisted data disables automation explicitly rather than silently
 replacing the user's configuration.
 

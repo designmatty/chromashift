@@ -75,6 +75,7 @@ version change.
 | `baseline.restore`         | `displayId`             | Alias of `display.restore`                                                                                                                                                       |
 | `baseline.restoreAll`      | none                    | Attempts every captured display, including HDR displays, and returns per-display results; failed restores retain their captured baseline for retry                               |
 | `foreground.current`       | none                    | Current PID, executable/path, title, optional window class, and transient monitor source                                                                                         |
+| `foreground.windowPresent` | `pid`                   | `{ present }`: whether the process has a visible (minimized counts), uncloaked, unowned, non-tool top-level window other than the shell window; path and title are not required  |
 | `service.shutdown`         | none                    | Restores connected baselines, returns disconnected entries as `reason: "displayDisconnected", discarded: true`, acknowledges, and exits; other restore failures remain retryable |
 
 `display.apply.settings` accepts optional `brightness`, `contrast`, `gamma`,
@@ -178,6 +179,19 @@ matches. Without an executable name, the window matches no application profile,
 so Default or a manual override applies. `applications.list` skips windows
 without a readable path. With no foreground window, `foreground.current` returns
 `{}`, which TypeScript reads as `application: null`.
+
+`foreground.windowPresent` (#135, additive in protocol v2) takes a positive
+`pid` and applies the same window filters as `applications.list`, without its
+path, title, de-duplication, or own-process filters. An elevated or unreadable
+process with a visible window is present. A process running only in the tray is
+not. Electron asks it when an ignored window, such as the taskbar or ChromaShift
+itself, takes the foreground, and before startup, suspended startup, or Resume
+reuses a remembered app because the foreground snapshot is ignored. If the
+remembered app has no window, Electron resolves with no application. If the
+request fails, Electron keeps the remembered app. Nothing polls for a remembered
+app that closes while an ignored window stays in the foreground; the next
+foreground event resolves it. An older helper answers `COMMAND_UNKNOWN`, which
+keeps the remembered app as before, so the addition keeps protocol version `2`.
 
 `displayTopologyChanged` originates from the Windows display-settings event and
 is only a refresh signal. Electron debounces it with screen and power events;

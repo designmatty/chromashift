@@ -12,6 +12,7 @@ namespace ChromaShift.DisplayService.Ipc;
     PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
 [JsonSerializable(typeof(RequestEnvelope))]
 [JsonSerializable(typeof(DisplayRequest))]
+[JsonSerializable(typeof(ForegroundWindowPresentRequest))]
 [JsonSerializable(typeof(DisplayApplyRequest))]
 [JsonSerializable(typeof(DisplaySettings))]
 [JsonSerializable(typeof(DisplayCapabilities))]
@@ -54,4 +55,5 @@ internal static class NativeLog
 
 internal sealed record RequestEnvelope(string? Id, string? Command, JsonElement? Params);
 internal sealed record DisplayRequest(string DisplayId);
+internal sealed record ForegroundWindowPresentRequest(uint Pid);
 internal sealed record DisplayApplyRequest(string DisplayId, DisplaySettings? Settings);

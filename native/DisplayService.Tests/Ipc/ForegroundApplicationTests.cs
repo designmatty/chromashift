@@ -22,4 +22,10 @@ public sealed class ForegroundApplicationTests
 
         Assert.False(NativeJson.ToNode(application)!.AsObject().ContainsKey("windowClass"));
     }
+
+    [Fact]
+    public void ReadsTheWindowPresenceRequestPid()
+    {
+        Assert.Equal(42u, NativeJson.Deserialize<ForegroundWindowPresentRequest>("{\"pid\":42}")?.Pid);
+    }
 }

@@ -115,6 +115,20 @@ Quick Settings, or Notification Center keeps the current profile. File Explorer
 a window class remain normal, matchable applications. Ignored events are logged
 as `ForegroundApplicationIgnored` with their reason and available window class.
 
+An ignored window keeps the remembered application only while that application's
+process still has an application window: visible (minimized counts), uncloaked,
+unowned, and not a tool window. The check uses `foreground.windowPresent` and
+does not need a readable path or title. When the window is gone, for example
+after the app closed or closed to the tray, automatic activation resolves with
+no application: Default, or the manual override if one is active. The cleared
+app is logged as `RememberedApplicationCleared`. Startup after a helper restart,
+suspended startup, and Resume apply the same check when their foreground
+snapshot is ignored. A failed check keeps the remembered application and logs
+`ForegroundWindowPresenceCheckFailed`. A foreground event that arrives during
+the check wins. Known limitation: nothing is checked while an ignored window
+stays in the foreground, so if the remembered app closes then, its profile stays
+until the next foreground event.
+
 ## Activation
 
 `selectActivation` implements this precedence:

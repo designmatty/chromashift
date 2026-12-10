@@ -13,18 +13,23 @@ import {
   type ServiceHealth,
   type SystemInfo
 } from '@chromashift/native-client'
+import type { ApplicationWindowPresencePort } from '@main/automatic-activation-controller.js'
 import type { EndpointDisplayPort } from '@main/physical-display-client.js'
 import type { RecoverableNativeServicePort } from '@main/native-service-recovery-controller.js'
 import type { StructuredLogger } from '@main/structured-logger.js'
 
 /** Keeps offline product reads available without admitting unnegotiated display writes. */
-export class NativeServiceGate implements EndpointDisplayPort, RecoverableNativeServicePort {
+export class NativeServiceGate
+  implements EndpointDisplayPort, RecoverableNativeServicePort, ApplicationWindowPresencePort
+{
   #negotiated = false
   #incompatible = false
   #configurationError: string | null = null
 
   public constructor(
-    private readonly native: EndpointDisplayPort & RecoverableNativeServicePort,
+    private readonly native: EndpointDisplayPort &
+      RecoverableNativeServicePort &
+      ApplicationWindowPresencePort,
     private readonly logger: StructuredLogger
   ) {}
 
@@ -101,6 +106,11 @@ export class NativeServiceGate implements EndpointDisplayPort, RecoverableNative
   }
   public async getVisibleApplications(): Promise<ForegroundApplication[]> {
     return this.ready ? this.native.getVisibleApplications() : []
+  }
+  /** Rejects while the helper is unavailable; the caller then keeps its application. */
+  public async isApplicationWindowPresent(pid: number): Promise<boolean> {
+    this.assertReady()
+    return this.native.isApplicationWindowPresent(pid)
   }
   public async getDisplayCapabilityReport(displayId: string): Promise<DisplayCapabilityReport> {
     this.assertReady()

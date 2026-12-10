@@ -123,6 +123,16 @@ describe('NativeClient activation command surface', () => {
     })
   })
 
+  it('asks whether a process still has an application window', async () => {
+    const native = createClient()
+    await native.start()
+
+    await expect(native.isApplicationWindowPresent(42)).resolves.toBe(true)
+    await expect(native.isApplicationWindowPresent(7)).resolves.toBe(false)
+    await expect(native.isApplicationWindowPresent(0)).rejects.toThrow()
+    await expect(native.isApplicationWindowPresent(404)).rejects.toThrow()
+  })
+
   it('rejects invalid arguments and malformed success results', async () => {
     const native = createClient()
     await native.start()

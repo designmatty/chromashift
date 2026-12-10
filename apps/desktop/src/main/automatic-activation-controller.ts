@@ -40,7 +40,9 @@ export class AutomaticActivationController {
     private readonly logger: StructuredLogger,
     private readonly ignoreApplication: (
       application: NativeForegroundApplication
-    ) => boolean | string = () => false
+    ) => boolean | string = () => false,
+    // Without it, an ignored foreground always keeps the remembered application.
+    private readonly isApplicationWindowPresent?: ApplicationWindowPresence
   ) {}
 
   public get enabled(): boolean {
@@ -84,17 +86,21 @@ export class AutomaticActivationController {
         defaultProfileId: configuration.settings.defaultProfileId
       })
 
+      // An ignored snapshot (ChromaShift or a shell surface) keeps the remembered
+      // app while it still has a window; on first startup there is none, so it
+      // resolves with no app. Events that arrive meanwhile stay pending and follow.
+      let startupApplication = currentApplication
+      if (this.#isIgnored(currentApplication)) {
+        await this.#confirmRememberedApplication('startup')
+        startupApplication = this.#currentApplication
+      }
       let outcome: CompletedActivationOutcome | null = null
       let applications: Array<{
         application: ForegroundApplication | null
         context: ActivationContext
       }> = [
         {
-          // An ignored snapshot (ChromaShift or a shell surface) keeps the remembered
-          // app; on first startup there is none, so it resolves with no app.
-          application: this.#isIgnored(currentApplication)
-            ? this.#currentApplication
-            : currentApplication,
+          application: startupApplication,
           context: { source: 'automatic', origin: 'startup' }
         },
         ...this.#pendingApplications.splice(0).map((application) => ({
@@ -150,10 +156,15 @@ export class AutomaticActivationController {
       defaultProfileId: configuration.settings.defaultProfileId
     })
     // Native recovery while Paused reads the taskbar or ChromaShift's own window;
-    // keep the remembered app so the next Resume returns to its profile.
-    this.#currentApplication =
-      this.#pendingApplications.at(-1) ??
-      (this.#isIgnored(currentApplication) ? this.#currentApplication : currentApplication)
+    // keep the remembered app, while it still has a window, so the next Resume
+    // returns to its profile. A pending event is newer and wins.
+    let snapshot = currentApplication
+    if (this.#isIgnored(currentApplication)) {
+      if (this.#pendingApplications.length === 0)
+        await this.#confirmRememberedApplication('startSuspended')
+      snapshot = this.#currentApplication
+    }
+    this.#currentApplication = this.#pendingApplications.at(-1) ?? snapshot
     this.#pendingApplications.length = 0
     this.#mode = { ...mode }
     this.#currentTarget = intendedTarget === null ? null : { ...intendedTarget }
@@ -192,7 +203,7 @@ export class AutomaticActivationController {
         windowClass: parsed.data.application.windowClass,
         reason: typeof ignored === 'string' ? ignored : 'applicationPolicy'
       })
-      return Promise.resolve()
+      return this.#handleIgnoredForeground()
     }
 
     if (!this.#enabled) {
@@ -201,6 +212,22 @@ export class AutomaticActivationController {
     }
 
     this.#currentApplication = parsed.data.application
+    return this.#applyForegroundApplication()
+  }
+
+  /**
+   * An ignored window keeps the remembered application only while that
+   * application still has a window. Otherwise it resolves with no application,
+   * the same way a non-ignored event would.
+   */
+  async #handleIgnoredForeground(): Promise<CompletedActivationOutcome | void> {
+    if (!this.#enabled || this.#currentApplication === null) return
+    // A newer foreground event during the check keeps its application.
+    if (!(await this.#confirmRememberedApplication('foreground')) || !this.#enabled) return
+    return this.#applyForegroundApplication()
+  }
+
+  #applyForegroundApplication(): Promise<CompletedActivationOutcome | void> {
     if (this.#previewing && this.#mode.kind === 'automatic') {
       const application = this.#currentApplication
       return this.repository.getConfiguration().then((configuration) => {
@@ -381,14 +408,53 @@ export class AutomaticActivationController {
     context: ActivationContext = { source: 'manual', origin: 'resume' }
   ): Promise<CompletedActivationOutcome> {
     // Resuming from the tray reads the tray or ChromaShift's own window as the
-    // foreground. Keep the remembered app instead of resolving it to Default.
-    if (currentApplication !== undefined && !this.#isIgnored(currentApplication)) {
-      this.#currentApplication = currentApplication
+    // foreground. Keep the remembered app, while it still has a window, instead
+    // of resolving it to Default.
+    if (currentApplication !== undefined) {
+      if (!this.#isIgnored(currentApplication)) this.#currentApplication = currentApplication
+      else await this.#confirmRememberedApplication('resume')
     }
     // ChromaShiftController has validated a fresh topology before resuming.
     this.#systemTransitioning = false
     this.#writesSuspended = false
     return this.#activateCurrentApplication(context, true)
+  }
+
+  /**
+   * Checks that the remembered application still has a window and clears it if
+   * not. Returns whether this call cleared it. A failed check keeps it; a newer
+   * foreground event during the check wins.
+   */
+  async #confirmRememberedApplication(origin: RememberedApplicationCheckOrigin): Promise<boolean> {
+    const remembered = this.#currentApplication
+    const pid = remembered === null ? null : processId(remembered)
+    if (remembered === null || pid === null || this.isApplicationWindowPresent === undefined)
+      return false
+    let present: boolean
+    try {
+      present = await this.isApplicationWindowPresent(pid)
+    } catch (error) {
+      this.logger.write({
+        level: 'warning',
+        eventName: 'ForegroundWindowPresenceCheckFailed',
+        pid,
+        executable: remembered.executable,
+        origin,
+        ...describeError(error)
+      })
+      return false
+    }
+    if (present || this.#currentApplication !== remembered) return false
+    this.#currentApplication = null
+    this.logger.write({
+      level: 'information',
+      eventName: 'RememberedApplicationCleared',
+      pid,
+      executable: remembered.executable,
+      reason: 'noApplicationWindow',
+      origin
+    })
+    return true
   }
 
   #isIgnored(application: ForegroundApplication | null | undefined): boolean {
@@ -479,6 +545,21 @@ export class AutomaticActivationController {
     const state = this.state
     for (const listener of this.#listeners) listener(state)
   }
+}
+
+/** Whether a process still has a visible, unowned, uncloaked top-level window. */
+export type ApplicationWindowPresence = (pid: number) => Promise<boolean>
+
+export interface ApplicationWindowPresencePort {
+  isApplicationWindowPresent(pid: number): Promise<boolean>
+}
+
+type RememberedApplicationCheckOrigin = 'foreground' | 'startup' | 'startSuspended' | 'resume'
+
+// Native snapshots and events carry a pid; core callers may provide only matching fields.
+function processId(application: ForegroundApplication): number | null {
+  const pid = (application as { pid?: unknown }).pid
+  return typeof pid === 'number' && Number.isInteger(pid) && pid > 0 ? pid : null
 }
 
 export interface ActivationControllerState {

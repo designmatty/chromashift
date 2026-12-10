@@ -10,7 +10,10 @@ import type { EndPreviewRequest, UserPreferences } from '@shared/product-api.js'
 import type { ChromaShiftIntent } from '@main/app-settings.js'
 import { attachActivationOutcomeRouter } from '@main/activation-outcome-router.js'
 import { applicationFriendlyName } from '@main/application-friendly-name.js'
-import { AutomaticActivationController } from '@main/automatic-activation-controller.js'
+import {
+  AutomaticActivationController,
+  type ApplicationWindowPresencePort
+} from '@main/automatic-activation-controller.js'
 import { isShellSurface } from '@main/shell-surface.js'
 import { ChromaShiftController } from '@main/chroma-shift-controller.js'
 import { DisplayTransitionController } from '@main/display-transition-controller.js'
@@ -58,7 +61,8 @@ import { NativeServiceGate } from '@main/native-service-gate.js'
 export type ProductRuntimeNativeClient = NativeEventSource &
   RecoverableNativeServicePort &
   ShutdownNativePort &
-  EndpointDisplayPort
+  EndpointDisplayPort &
+  ApplicationWindowPresencePort
 
 export interface ProductRuntimePorts {
   logger: StructuredLogger
@@ -210,7 +214,8 @@ export class ProductRuntime {
           ? 'ownProcess'
           : isShellSurface(application, process.env.SystemRoot)
             ? 'windowsShellSurface'
-            : false
+            : false,
+      (pid) => gate.isApplicationWindowPresent(pid)
     )
     nativeClient.on('exit', () => {
       gate.disconnected()
