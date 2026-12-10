@@ -49,10 +49,13 @@ export class AutomaticActivationController {
   #queuedTarget: ActivationTarget | null = null
   #systemTransitioning = false
   #writesSuspended = false
-  // Incremented when the helper exits or a display transition begins. A presence
-  // answer that spans either belongs to an operation that has been superseded.
+  // Incremented when the helper exits, a display transition begins, or shutdown
+  // holds presence checks. An answer that spans one belongs to superseded work.
   #helperGeneration = 0
   #transitionGeneration = 0
+  #shutdownGeneration = 0
+  // Shutdown or disposal: ignored handoffs start no presence check or recheck.
+  #presenceChecksHeld = false
   #recheckTimer: ReturnType<typeof setTimeout> | undefined
   #recheckGeneration = 0
 
@@ -112,7 +115,7 @@ export class AutomaticActivationController {
       // app while it still has a window; on first startup there is none, so it
       // resolves with no app. Events that arrive meanwhile stay pending and follow.
       if (!this.#isIgnored(currentApplication)) this.#currentApplication = currentApplication
-      else await this.#confirmRememberedApplication('startup', 'helper')
+      else await this.#resolveStartupHandoff('startup', false)
       let outcome: CompletedActivationOutcome | null = await this.#activateCurrentApplication({
         source: 'automatic',
         origin: 'startup'
@@ -130,7 +133,7 @@ export class AutomaticActivationController {
           } else if (
             // A later window replaces the app that an earlier handoff would check.
             index === entries.length - 1 &&
-            (await this.#confirmRememberedApplication('startup', 'helper')) === 'cleared'
+            (await this.#resolveStartupHandoff('startup', true))
           ) {
             outcome = await this.#activateCurrentApplication(foreground)
           }
@@ -188,7 +191,7 @@ export class AutomaticActivationController {
       const latest = entries.filter(isApplicationEntry).at(-1)
       if (latest !== undefined) this.#currentApplication = latest
       if (entries.at(-1) === ignoredHandoff)
-        await this.#confirmRememberedApplication('startSuspended', 'helper')
+        await this.#resolveStartupHandoff('startSuspended', true)
     }
     this.#mode = { ...mode }
     this.#currentTarget = intendedTarget === null ? null : { ...intendedTarget }
@@ -250,7 +253,7 @@ export class AutomaticActivationController {
    * the same way a non-ignored event would.
    */
   async #handleIgnoredForeground(recheck = false): Promise<CompletedActivationOutcome | void> {
-    if (!this.#enabled || this.#currentApplication === null) return
+    if (!this.#enabled || this.#presenceChecksHeld || this.#currentApplication === null) return
     const recheckGeneration = this.#recheckGeneration
     let result: PresenceResult
     try {
@@ -270,6 +273,29 @@ export class AutomaticActivationController {
       this.#scheduleRecheck()
     if (result !== 'cleared' || !this.#enabled) return
     return this.#applyForegroundApplication()
+  }
+
+  /**
+   * Checks the remembered app for an ignored snapshot or buffered handoff while
+   * activation starts. Returns whether the app was cleared. With `requireLatest`,
+   * foreground work buffered during the check replaces this handoff, so its
+   * answer is dropped and the newer events drain instead. A present answer for
+   * the latest handoff gets the same follow-up as a live one.
+   */
+  async #resolveStartupHandoff(
+    origin: 'startup' | 'startSuspended',
+    requireLatest: boolean
+  ): Promise<boolean> {
+    const recheckGeneration = this.#recheckGeneration
+    const latest = (): boolean => this.#pendingApplications.length === 0
+    const result = await this.#confirmRememberedApplication(
+      origin,
+      'helper',
+      requireLatest ? latest : undefined
+    )
+    if (result === 'present' && latest() && recheckGeneration === this.#recheckGeneration)
+      this.#scheduleRecheck()
+    return result === 'cleared'
   }
 
   /** One follow-up check for the same ignored handoff; never repeats. */
@@ -511,10 +537,13 @@ export class AutomaticActivationController {
       return 'kept'
     const helperGeneration = this.#helperGeneration
     const transitionGeneration = this.#transitionGeneration
+    const shutdownGeneration = this.#shutdownGeneration
     const assertCurrent = (): void => {
       if (
         helperGeneration !== this.#helperGeneration ||
-        (invalidatedBy === 'any' && transitionGeneration !== this.#transitionGeneration)
+        (invalidatedBy === 'any' &&
+          (transitionGeneration !== this.#transitionGeneration ||
+            shutdownGeneration !== this.#shutdownGeneration))
       )
         throw new SupersededPresenceCheckError(origin)
     }
@@ -554,6 +583,27 @@ export class AutomaticActivationController {
     // Core callers may provide only matching fields; the policy needs native metadata.
     const parsed = foregroundApplicationSchema.safeParse(application)
     return parsed.success && Boolean(this.ignoreApplication(parsed.data))
+  }
+
+  /**
+   * Called before shutdown drains the activation queue: cancels a scheduled
+   * recheck, supersedes any in-flight check, and starts no new one until
+   * released, so nothing enqueues a write behind the drain or after a failed
+   * restore.
+   */
+  public holdPresenceChecks(): void {
+    this.#shutdownGeneration += 1
+    this.#cancelRecheck()
+    this.#presenceChecksHeld = true
+  }
+
+  /** The user kept ChromaShift running after shutdown could not finish. */
+  public releasePresenceChecks(): void {
+    this.#presenceChecksHeld = false
+  }
+
+  public dispose(): void {
+    this.holdPresenceChecks()
   }
 
   public async handleNativeServiceExit(): Promise<void> {

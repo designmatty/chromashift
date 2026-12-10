@@ -128,6 +128,44 @@ describe('NativeServiceRecoveryController', () => {
     expect(messages[0]).toContain('Automatic restart was blocked')
   })
 
+  // Review of PR #137: a replacement that writes a profile and then exits leaves
+  // baselines potentially owned, so a retry must not start another helper.
+  it('rechecks baseline ownership before starting every replacement', async () => {
+    const calls: string[] = []
+    const messages: string[] = []
+    const owned: string[] = []
+    const port = native(calls)
+    Object.defineProperty(port, 'potentialBaselineDisplayIds', { get: () => [...owned] })
+    const failingActivation = activation(calls)
+    failingActivation.start = async () => {
+      calls.push('start-activation')
+      owned.push('display:one')
+      // The replacement exits during its startup presence check.
+      await controller.handleExit()
+      throw new Error('DisplayService exited while automatic activation was checking.')
+    }
+    const controller = new NativeServiceRecoveryController(
+      port,
+      failingActivation,
+      () => false,
+      { recovered: () => calls.push('recovered'), terminal: (message) => messages.push(message) },
+      new Logger(),
+      [0, 0, 0],
+      60_000,
+      Date.now,
+      async () => undefined
+    )
+
+    await controller.handleExit()
+
+    expect(calls.filter((call) => call === 'start-native')).toHaveLength(1)
+    expect(calls).not.toContain('recovered')
+    expect(messages).toEqual([
+      'DisplayService exited while owning baselines for display:one. ' +
+        'Automatic restart was blocked to avoid recapturing modified output.'
+    ])
+  })
+
   it('opens the circuit after bounded handshake failures', async () => {
     const calls: string[] = []
     const messages: string[] = []

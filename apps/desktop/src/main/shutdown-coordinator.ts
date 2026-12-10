@@ -6,6 +6,9 @@ import {
 
 export interface ShutdownActivationPort {
   waitForIdle(): Promise<void>
+  /** Stops foreground work outside the activation queue from enqueuing writes. */
+  holdForegroundChecks?(): void
+  releaseForegroundChecks?(): void
 }
 
 export interface ShutdownNativePort {
@@ -79,6 +82,8 @@ export class ShutdownCoordinator {
       eventName: 'ApplicationExitRequested',
       source
     })
+    // Before the drain, so no presence follow-up can enqueue behind it.
+    this.activation.holdForegroundChecks?.()
 
     while (true) {
       try {
@@ -104,7 +109,10 @@ export class ShutdownCoordinator {
           ...details
         })
         const action = await showRestoreFailureGuidance(this.errors)
-        if (action !== 'retry') return false
+        if (action !== 'retry') {
+          this.activation.releaseForegroundChecks?.()
+          return false
+        }
         this.#state = 'restoring'
       }
     }

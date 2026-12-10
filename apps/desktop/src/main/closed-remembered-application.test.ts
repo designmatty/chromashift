@@ -93,6 +93,12 @@ interface Harness {
   setPresence: (check: (pid: number) => Promise<boolean>) => void
 }
 
+// Disposing cancels any real 500 ms recheck a positive answer left scheduled.
+const harnesses: Harness[] = []
+afterEach(() => {
+  for (const h of harnesses.splice(0)) h.automatic.dispose()
+})
+
 function harness(): Harness {
   const repository = new JsonProfileRepository(
     new MemoryStorage(
@@ -102,6 +108,7 @@ function harness(): Harness {
           profile('default', 50),
           profile('game-a', 75, 'GameA.exe'),
           profile('game-b', 80, 'GameB.exe'),
+          profile('game-c', 85, 'GameC.exe'),
           profile('manual', 30)
         ],
         settings: { defaultProfileId: 'default' }
@@ -128,7 +135,7 @@ function harness(): Harness {
       return check(pid)
     }
   )
-  return {
+  const created: Harness = {
     automatic,
     native,
     logger,
@@ -138,6 +145,8 @@ function harness(): Harness {
       check = next
     }
   }
+  harnesses.push(created)
+  return created
 }
 
 /** A presence answer the test releases or fails later. */
@@ -424,9 +433,11 @@ describe('follow-up check after an ignored handoff', () => {
 
     await vi.advanceTimersByTimeAsync(IGNORED_HANDOFF_RECHECK_MS - 1)
     expect(h.presenceChecks).toEqual([gameA.pid])
-    await recheck(h)
-
+    await vi.advanceTimersByTimeAsync(1)
     expect(h.presenceChecks).toEqual([gameA.pid, gameA.pid])
+    await settle()
+    await h.automatic.waitForIdle()
+
     expect(h.automatic.state.currentTarget).toEqual(target('default'))
     expect(h.logger.named('RememberedApplicationCleared')).toEqual([
       expect.objectContaining({ pid: gameA.pid, origin: 'recheck' })
@@ -490,20 +501,60 @@ describe('follow-up check after an ignored handoff', () => {
     expect(h.automatic.state.currentTarget).toEqual(target('game-a'))
   })
 
-  it('drops a follow-up answer when newer foreground activity arrives during it', async () => {
+  it.each<[string, (h: Harness) => Promise<unknown>, string]>([
+    ['a newer application', (h) => h.automatic.handleNativeEvent(foreground(gameB)), 'game-b'],
+    ['Preview beginning', (h) => h.automatic.beginPreview(), 'game-a'],
+    ['shutdown', async (h) => h.automatic.holdPresenceChecks(), 'game-a'],
+    ['disposal', async (h) => h.automatic.dispose(), 'game-a']
+  ])('drops an in-flight follow-up answer after %s', async (_, supersede, expected) => {
     const h = await focusedGameA()
     await h.automatic.handleNativeEvent(foreground(taskbar))
     const pending = deferred()
     h.setPresence(() => pending.promise)
     await vi.advanceTimersByTimeAsync(IGNORED_HANDOFF_RECHECK_MS)
     expect(h.presenceChecks).toEqual([gameA.pid, gameA.pid])
+    await supersede(h)
+    const calls = h.native.calls.length
 
-    await h.automatic.beginPreview()
     pending.answer(false)
     await settle()
+    await h.automatic.waitForIdle()
 
     expect(h.logger.named('RememberedApplicationCleared')).toEqual([])
-    expect(h.automatic.state.queuedTarget).toBeNull()
+    expect(h.native.calls).toHaveLength(calls)
+    expect(h.automatic.state.currentTarget).toEqual(target(expected))
+    expect(h.automatic.state.queuedTarget ?? null).toBeNull()
+  })
+
+  it.each<[string, (h: Harness) => void]>([
+    ['shutdown', (h) => h.automatic.holdPresenceChecks()],
+    ['disposal', (h) => h.automatic.dispose()]
+  ])('never runs a follow-up scheduled before %s', async (_, stop) => {
+    const h = await focusedGameA()
+    await h.automatic.handleNativeEvent(foreground(taskbar))
+    stop(h)
+    h.windowless.add(gameA.pid)
+    const calls = h.native.calls.length
+
+    await recheck(h)
+    // Nor does a later ignored handoff start a new check while held.
+    await h.automatic.handleNativeEvent(foreground(chromaShift))
+    await recheck(h)
+
+    expect(h.presenceChecks).toEqual([gameA.pid])
+    expect(h.native.calls).toHaveLength(calls)
+    expect(h.automatic.state.currentTarget).toEqual(target('game-a'))
+  })
+
+  it('checks normally again after a held shutdown is released', async () => {
+    const h = await focusedGameA()
+    h.automatic.holdPresenceChecks()
+    h.automatic.releasePresenceChecks()
+    h.windowless.add(gameA.pid)
+
+    await h.automatic.handleNativeEvent(foreground(taskbar))
+
+    expect(h.automatic.state.currentTarget).toEqual(target('default'))
   })
 })
 
@@ -672,5 +723,80 @@ describe('ignored handoffs buffered while activation starts', () => {
     await h.automatic.resumeCurrent(taskbar)
 
     expect(h.automatic.state.currentTarget).toEqual(target('default'))
+  })
+})
+
+// Re-review of PR #137, findings 4 and 5: the final buffered handoff gets the
+// follow-up, and newer buffered work replaces a handoff whose check is pending.
+describe('buffered handoff follow-up and newer buffered work', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  async function bufferedGameB(): Promise<Harness> {
+    const h = await focusedGameA()
+    await h.automatic.handleNativeServiceExit()
+    await h.automatic.handleNativeEvent(foreground(gameB))
+    await h.automatic.handleNativeEvent(foreground(taskbar))
+    return h
+  }
+
+  it('applies Default 500 ms after startup when B was still visible at its check', async () => {
+    const h = await bufferedGameB()
+
+    await h.automatic.start(gameB)
+    expect(h.presenceChecks).toEqual([gameB.pid])
+    expect(h.automatic.state.currentTarget).toEqual(target('game-b'))
+    h.windowless.add(gameB.pid)
+    await vi.advanceTimersByTimeAsync(IGNORED_HANDOFF_RECHECK_MS)
+    await settle()
+    await h.automatic.waitForIdle()
+
+    expect(h.presenceChecks).toEqual([gameB.pid, gameB.pid])
+    expect(h.automatic.state.currentTarget).toEqual(target('default'))
+  })
+
+  it('clears B 500 ms after a suspended start, so Resume applies Default', async () => {
+    const h = await bufferedGameB()
+
+    await h.automatic.startSuspended(taskbar, { kind: 'automatic' }, target('game-a'))
+    h.windowless.add(gameB.pid)
+    await vi.advanceTimersByTimeAsync(IGNORED_HANDOFF_RECHECK_MS)
+    await settle()
+    // The follow-up, not Resume's own check, cleared B while writes were suspended.
+    expect(h.presenceChecks).toEqual([gameB.pid, gameB.pid])
+    expect(h.logger.named('RememberedApplicationCleared')).toEqual([
+      expect.objectContaining({ pid: gameB.pid, origin: 'recheck' })
+    ])
+    await h.automatic.resumeCurrent(taskbar)
+
+    expect(h.automatic.state.currentTarget).toEqual(target('default'))
+  })
+
+  it('drops an absent answer for B when C was buffered during its check', async () => {
+    const gameC: ForegroundApplication = { ...gameB, pid: 44, executable: 'GameC.exe' }
+    const h = await bufferedGameB()
+    const pending = deferred()
+    h.setPresence((pid) =>
+      pid === gameB.pid ? pending.promise : Promise.resolve(!h.windowless.has(pid))
+    )
+    const starting = h.automatic.start(gameB)
+    await settle()
+    expect(h.presenceChecks).toEqual([gameB.pid])
+    const applies = h.native.applied.length
+
+    await h.automatic.handleNativeEvent(foreground(gameC))
+    pending.answer(false)
+    await starting
+
+    expect(h.logger.named('RememberedApplicationCleared')).toEqual([])
+    // Exactly one apply, for C, and no Default in between.
+    expect(h.native.applied.slice(applies).map((apply) => apply.settings.saturation)).toEqual([85])
+    expect(h.automatic.state.currentTarget).toEqual(target('game-c'))
+    await vi.advanceTimersByTimeAsync(IGNORED_HANDOFF_RECHECK_MS)
+    expect(h.presenceChecks).toEqual([gameB.pid])
   })
 })

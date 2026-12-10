@@ -118,4 +118,69 @@ describe('ShutdownCoordinator', () => {
     expect(stop).toHaveBeenCalledTimes(2)
     expect(exit).toHaveBeenCalledOnce()
   })
+
+  // Re-review of PR #137: a presence follow-up must not enqueue behind the drain.
+  it('holds foreground checks before draining, through a retried restore', async () => {
+    const order: string[] = []
+    const stop = vi
+      .fn()
+      .mockImplementationOnce(() => {
+        order.push('restore-failed')
+        return Promise.reject(new Error('temporary restore failure'))
+      })
+      .mockImplementationOnce(() => {
+        order.push('restore')
+        return Promise.resolve()
+      })
+    const coordinator = new ShutdownCoordinator(
+      {
+        waitForIdle: () => {
+          order.push('idle')
+          return Promise.resolve()
+        },
+        holdForegroundChecks: () => order.push('hold'),
+        releaseForegroundChecks: () => order.push('release')
+      },
+      { running: true, stop },
+      { exit: () => order.push('exit') },
+      { show: vi.fn(), showError: () => Promise.resolve('retry') },
+      new RecordingLogger()
+    )
+
+    await expect(coordinator.request('tray')).resolves.toBe(true)
+    expect(order).toEqual(['hold', 'idle', 'restore-failed', 'idle', 'restore', 'exit'])
+  })
+
+  it('releases foreground checks when the user keeps ChromaShift running after a failed restore', async () => {
+    const order: string[] = []
+    const coordinator = new ShutdownCoordinator(
+      {
+        waitForIdle: () => Promise.resolve(),
+        holdForegroundChecks: () => order.push('hold'),
+        releaseForegroundChecks: () => order.push('release')
+      },
+      { running: true, stop: () => Promise.reject(new Error('display disconnected')) },
+      { exit: vi.fn() },
+      { show: vi.fn(), showError: vi.fn() },
+      new RecordingLogger()
+    )
+
+    await expect(coordinator.request('tray')).resolves.toBe(false)
+    expect(order).toEqual(['hold', 'release'])
+  })
+
+  it('never holds foreground checks when the quit is cancelled while preparing', async () => {
+    const hold = vi.fn()
+    const coordinator = new ShutdownCoordinator(
+      { waitForIdle: () => Promise.resolve(), holdForegroundChecks: hold },
+      { running: true, stop: vi.fn() },
+      { exit: vi.fn() },
+      { show: vi.fn(), showError: vi.fn() },
+      new RecordingLogger(),
+      async () => false
+    )
+
+    await expect(coordinator.request('tray')).resolves.toBe(false)
+    expect(hold).not.toHaveBeenCalled()
+  })
 })

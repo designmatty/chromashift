@@ -3006,6 +3006,73 @@ describe('closed remembered app with a shell surface focused', () => {
     }
   })
 
+  // Re-review of PR #137, finding 2: a follow-up must not write after Exit or disposal.
+  it.each(['shutdown', 'dispose'] as const)(
+    'runs no follow-up check after %s',
+    async (stop) => {
+      vi.stubEnv('SystemRoot', systemRoot)
+      const h = await createHarness({}, { profiles: [reorderProfile('game')] })
+      try {
+        await h.runtime.start()
+        h.client.emitForegroundApplication(game)
+        await vi.waitFor(() =>
+          expect(h.intent().intendedTarget).toEqual({ kind: 'profile', profileId: 'game' })
+        )
+        const presence = vi.spyOn(h.client, 'isApplicationWindowPresent')
+        h.client.emitForegroundApplication(taskbar)
+        await vi.waitFor(() => expect(presence).toHaveBeenCalledOnce())
+        if (stop === 'shutdown')
+          await expect(h.runtime.shutdownCoordinator!.request('tray')).resolves.toBe(true)
+        else h.runtime.dispose()
+        h.client.windowlessPids.add(game.pid)
+        const calls = h.client.calls.length
+
+        await new Promise((resolve) => setTimeout(resolve, 700))
+
+        expect(presence).toHaveBeenCalledOnce()
+        expect(h.client.calls).toHaveLength(calls)
+      } finally {
+        h.runtime.dispose()
+        vi.unstubAllEnvs()
+      }
+    }
+  )
+
+  // Re-review of PR #137, finding 1: the replacement wrote a profile, then exited
+  // during its startup presence check. No third helper may capture that output.
+  it('ends recovery when the replacement exits during its check after writing', async () => {
+    vi.stubEnv('SystemRoot', systemRoot)
+    const h = await createHarness({}, { profiles: [reorderProfile('game')] })
+    try {
+      await h.runtime.start()
+      const start = vi.spyOn(h.client, 'start')
+      const apply = h.client.applyDisplaySettings.bind(h.client)
+      vi.spyOn(h.client, 'applyDisplaySettings').mockImplementation(async (displayId, settings) => {
+        h.client.potentialBaselineDisplayIds.push(displayId)
+        return apply(displayId, settings)
+      })
+      h.client.foregroundApplication = game
+      h.client.emitExit()
+      // While recovery waits, the game takes focus and hands it to the taskbar.
+      h.client.emitForegroundApplication(game)
+      h.client.emitForegroundApplication(taskbar)
+      h.client.isApplicationWindowPresent = () => {
+        h.client.emitExit()
+        return Promise.reject(new Error('DisplayService exited (code=1, signal=null)'))
+      }
+
+      await vi.waitFor(() => expect(h.logger.has('NativeServiceRecoveryTerminated')).toBe(true), {
+        timeout: 3_000
+      })
+      expect(h.client.potentialBaselineDisplayIds.length).toBeGreaterThan(0)
+      expect(start).toHaveBeenCalledTimes(1)
+      expect(h.logger.has('NativeServiceRecovered')).toBe(false)
+    } finally {
+      h.runtime.dispose()
+      vi.unstubAllEnvs()
+    }
+  })
+
   // Review of PR #137, finding 2: a helper exit during Resume's check is not success.
   it('stays Safety blocked when the helper exits while Resume checks the game', async () => {
     vi.stubEnv('SystemRoot', systemRoot)

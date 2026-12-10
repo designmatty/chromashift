@@ -52,14 +52,7 @@ export class NativeServiceRecoveryController {
     await this.activation.handleNativeServiceExit()
     if (this.isShuttingDown() || this.#recovering || !this.#canRecover()) return
 
-    const owned = this.native.potentialBaselineDisplayIds
-    if (owned.length > 0) {
-      this.#terminal(
-        `DisplayService exited while owning baselines for ${owned.join(', ')}. ` +
-          'Automatic restart was blocked to avoid recapturing modified output.'
-      )
-      return
-    }
+    if (this.#blockedByOwnedBaselines()) return
 
     this.#recovering = true
     try {
@@ -69,6 +62,9 @@ export class NativeServiceRecoveryController {
         this.#attempts.push(this.now())
         await this.delay(backoff)
         if (this.isShuttingDown() || !this.#canRecover()) return
+        // A failed attempt may have captured or written displays before its
+        // helper exited. Never let the next helper capture that output.
+        if (this.#blockedByOwnedBaselines()) return
         try {
           const info = await this.native.start()
           const health = await this.native.getServiceHealth()
@@ -120,6 +116,16 @@ export class NativeServiceRecoveryController {
       throw new Error('A restarted DisplayService unexpectedly reported captured baselines.')
     }
     if (!health.watchdogArmed) throw new Error('DisplayService watchdog is not armed.')
+  }
+
+  #blockedByOwnedBaselines(): boolean {
+    const owned = this.native.potentialBaselineDisplayIds
+    if (owned.length === 0) return false
+    this.#terminal(
+      `DisplayService exited while owning baselines for ${owned.join(', ')}. ` +
+        'Automatic restart was blocked to avoid recapturing modified output.'
+    )
+    return true
   }
 
   #canRecover(): boolean {

@@ -172,6 +172,7 @@ export class ProductRuntime {
     this.#shortcutController?.dispose()
     this.#shortcutController = undefined
     this.#trayController?.dispose()
+    this.#automaticActivation?.dispose()
   }
 
   async #startNativeService(): Promise<void> {
@@ -340,7 +341,9 @@ export class ProductRuntime {
         waitForIdle: async () => {
           await this.#previewController?.waitForIdle()
           await automaticActivation.waitForIdle()
-        }
+        },
+        holdForegroundChecks: () => automaticActivation.holdPresenceChecks(),
+        releaseForegroundChecks: () => automaticActivation.releasePresenceChecks()
       },
       nativeClient,
       system.application,
