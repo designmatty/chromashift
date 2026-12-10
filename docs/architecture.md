@@ -586,14 +586,8 @@ renderers fall back to main-owned state. Before shutdown, a
 main-process dialog warns when an Edit or Temporary override has unsaved changes,
 even without a renderer. Update profile saves the complete main-owned draft
 through the existing confirm path; Discard changes continues shutdown; Cancel
-keeps the app running. Save failure also leaves the app alive. Once the quit is
-confirmed, the coordinator holds foreground work: activation refuses
-foreground-driven entries at queue admission, and presence checks for closed
-foreground apps stop, so nothing writes behind the drain or after a failed restore.
-Restoration is not foreground-driven and still runs. Disposing the runtime sets the
-same hold permanently. If the user keeps ChromaShift running after a failed
-restore, the hold is released. The
-coordinator waits for queued activation work and requires `service.shutdown` to restore every connected display
+keeps the app running. Save failure also leaves the app alive. The coordinator waits for queued
+activation work and requires `service.shutdown` to restore every connected display
 before allowing Electron to exit. Explicit shutdown discards restoration records for
 displays that are no longer connected, so ordinary monitor removal neither blocks Exit
 nor surfaces an error; saved profile targets are unaffected. A genuine connected-display

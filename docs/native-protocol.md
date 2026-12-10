@@ -187,13 +187,9 @@ process with a visible window is present. A process running only in the tray is
 not. Electron asks it when an ignored window, such as the taskbar or ChromaShift
 itself, takes the foreground, and before startup, suspended startup, or Resume
 reuses a remembered app because the foreground snapshot is ignored. If the
-remembered app has no window, Electron resolves with no application. A close
-can move focus before the app's last window hides, so after a `present: true`
-answer to an ignored foreground event Electron asks once more after 500 ms.
-A newer foreground event, a display transition, a helper exit, or Preview
-beginning or ending, a confirmed quit, or disposal cancels that follow-up.
-Nothing polls for a remembered app that closes while an ignored window stays in
-the foreground; the next foreground event resolves it.
+remembered app has no window, Electron resolves with no application. Nothing
+polls for a remembered app that closes while an ignored window stays in the
+foreground; the next foreground event resolves it.
 
 If `EnumWindows` fails, the request returns `WINDOW_ENUMERATION_FAILED` with
 the Win32 error in the message, rather than reporting the app as absent from a

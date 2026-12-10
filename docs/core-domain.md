@@ -121,36 +121,20 @@ unowned, and not a tool window. The check uses `foreground.windowPresent` and
 does not need a readable path or title. When the window is gone, for example
 after the app closed or closed to the tray, automatic activation resolves with
 no application: Default, or the manual override if one is active. The cleared
-app is logged as `RememberedApplicationCleared`. Because a closing app can yield
-focus before its last window hides, a present answer gets one follow-up check
-after 500 ms, outside the activation queue. A newer foreground event, a display
-transition, a helper exit, Preview beginning or ending, a confirmed quit, or
-disposal cancels it. A follow-up that comes due while activation is still
-starting runs once startup finishes, unless one of those has superseded it.
-
-From a confirmed quit until the user keeps ChromaShift running after a failed
-restore, ignored handoffs start no check, and the activation queue refuses
-foreground-driven work at admission: foreground events, presence results, and
-startup or recovery-start activations. A refused activation writes nothing and
-changes no deduplication; it is logged once as `ForegroundActivationRefused`.
-Work admitted before the quit still drains, and shutdown, retry, and emergency
-restoration still run. Disposal refuses the same work permanently.
+app is logged as `RememberedApplicationCleared`.
 
 Startup after a helper restart, suspended startup, and Resume apply the same
-check when their foreground snapshot is ignored. Ignored events that arrive
-before activation is enabled are buffered in order with other foreground
-events; when the last buffered event is ignored, startup checks the app it
-followed. If newer foreground events are buffered while that check runs, its
-answer is dropped and the newer events apply instead. A present answer for the
-latest buffered handoff gets the same 500 ms follow-up. A failed check keeps the remembered application and logs
-`ForegroundWindowPresenceCheckFailed`. A foreground event that arrives during
-the check wins. An answer that spans a helper exit is discarded, and so is one
-that spans the start of a display transition, except during startup, where a
-transition only holds writes. A discarded answer fails Resume into Safety
-blocked, without releasing the newer transition hold, and fails startup so
-helper recovery retries. Known limitation: nothing is checked while an ignored
-window stays in the foreground, so if the remembered app closes then, its profile
-stays until the next foreground event.
+check when their foreground snapshot is ignored. An ignored event buffered while
+activation is starting checks the app it followed once buffered apps drain,
+unless a newer foreground event supersedes it. A failed check keeps the
+remembered application and logs `ForegroundWindowPresenceCheckFailed`. A
+foreground event that arrives during the check wins. An answer that spans a
+helper exit, disposal, or (for an ignored foreground event or Resume) the start
+of a display transition is discarded: Resume fails into Safety blocked without
+releasing the newer transition hold, and startup fails so helper recovery
+retries. Known limitation: nothing is checked while an ignored window stays in
+the foreground, so if the remembered app closes then, its profile stays until
+the next foreground event.
 
 ## Activation
 

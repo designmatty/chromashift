@@ -20,24 +20,8 @@ import {
 } from '@main/activation-coordinator.js'
 import { describeError, type StructuredLogger } from '@main/structured-logger.js'
 
-/**
- * After an ignored window takes the foreground and the remembered app still has
- * a window, check once more after this delay. Windows may deliver the
- * foreground change while the closing app's last window is still visible, and
- * an app can yield focus during its close handling before it hides or destroys
- * that window. Normal close handling finishes well within half a second, and a
- * stale profile for that long is barely noticeable.
- */
-export const IGNORED_HANDOFF_RECHECK_MS = 500
-
-// An ignored foreground event buffered while activation is not enabled.
-const ignoredHandoff = Symbol('ignoredHandoff')
-type PendingForeground = ForegroundApplication | null | typeof ignoredHandoff
-const isApplicationEntry = (entry: PendingForeground): entry is ForegroundApplication | null =>
-  entry !== ignoredHandoff
-
 export class AutomaticActivationController {
-  readonly #pendingApplications: PendingForeground[] = []
+  readonly #pendingApplications: Array<ForegroundApplication | null> = []
   readonly #listeners = new Set<(state: ActivationControllerState) => void>()
   readonly #outcomeListeners = new Set<(outcome: CompletedActivationOutcome) => void>()
   #enabled = false
@@ -49,20 +33,10 @@ export class AutomaticActivationController {
   #queuedTarget: ActivationTarget | null = null
   #systemTransitioning = false
   #writesSuspended = false
-  // Incremented when the helper exits, a display transition begins, or shutdown
-  // holds foreground work. An answer that spans one belongs to superseded work.
+  #pendingIgnoredHandoff = false
   #helperGeneration = 0
   #transitionGeneration = 0
-  #shutdownGeneration = 0
-  // A confirmed quit or disposal: no presence check starts, and the activation
-  // queue admits no foreground-driven work. Disposal never releases it.
-  #foregroundWorkHeld = false
   #disposed = false
-  #foregroundRefusalLogged = false
-  #recheckTimer: ReturnType<typeof setTimeout> | undefined
-  #recheckGeneration = 0
-  // A follow-up that came due while activation was starting, by recheck generation.
-  #deferredRecheck: number | undefined
 
   public constructor(
     private readonly repository: ProfileRepository,
@@ -119,29 +93,32 @@ export class AutomaticActivationController {
       // An ignored snapshot (ChromaShift or a shell surface) keeps the remembered
       // app while it still has a window; on first startup there is none, so it
       // resolves with no app. Events that arrive meanwhile stay pending and follow.
-      if (!this.#isIgnored(currentApplication)) this.#currentApplication = currentApplication
-      else await this.#resolveStartupHandoff('startup', false)
+      if (!this.#isIgnored(currentApplication)) {
+        this.#currentApplication = currentApplication
+      } else {
+        if (this.#pendingApplications.length === 0) this.#pendingIgnoredHandoff = false
+        await this.#confirmRememberedApplication('startup')
+      }
       let outcome: CompletedActivationOutcome | null = await this.#activateCurrentApplication({
         source: 'automatic',
         origin: 'startup'
       })
       const foreground: ActivationContext = { source: 'automatic', origin: 'foreground' }
-      for (
-        let entries = this.#pendingApplications.splice(0);
-        entries.length > 0;
-        entries = this.#pendingApplications.splice(0)
-      ) {
-        for (const [index, entry] of entries.entries()) {
-          if (entry !== ignoredHandoff) {
-            this.#currentApplication = entry
-            outcome = await this.#activateCurrentApplication(foreground)
-          } else if (
-            // A later window replaces the app that an earlier handoff would check.
-            index === entries.length - 1 &&
-            (await this.#resolveStartupHandoff('startup', true))
-          ) {
-            outcome = await this.#activateCurrentApplication(foreground)
-          }
+      while (this.#pendingApplications.length > 0 || this.#pendingIgnoredHandoff) {
+        const pending = this.#pendingApplications.splice(0)
+        const hadIgnoredHandoff = this.#pendingIgnoredHandoff
+        this.#pendingIgnoredHandoff = false
+        for (const application of pending) {
+          this.#currentApplication = application
+          outcome = await this.#activateCurrentApplication(foreground)
+        }
+        if (
+          hadIgnoredHandoff &&
+          this.#pendingApplications.length === 0 &&
+          (await this.#confirmRememberedApplication('startup', { ignoreIfPending: true })) &&
+          this.#pendingApplications.length === 0
+        ) {
+          outcome = await this.#activateCurrentApplication(foreground)
         }
       }
 
@@ -151,10 +128,10 @@ export class AutomaticActivationController {
         eventName: 'AutomaticActivationEnabled'
       })
       this.#emitState()
-      this.#runDeferredRecheck()
       return outcome
     } catch (error) {
       this.#pendingApplications.length = 0
+      this.#pendingIgnoredHandoff = false
       this.logger.write({
         level: 'error',
         eventName: 'AutomaticActivationDisabled',
@@ -174,43 +151,47 @@ export class AutomaticActivationController {
     if (this.#enabled || this.#starting) {
       throw new Error('Automatic activation has already been started.')
     }
-    const configuration = await this.repository.getConfiguration()
-    this.logger.write({
-      level: 'information',
-      eventName: 'ProfileConfigurationLoaded',
-      schemaVersion: configuration.schemaVersion,
-      profileCount: configuration.profiles.length,
-      defaultProfileId: configuration.settings.defaultProfileId
-    })
-    // Native recovery while Paused reads the taskbar or ChromaShift's own window;
-    // keep the remembered app, while it still has a window, so the next Resume
-    // returns to its profile. The ignored snapshot counts as a handoff after the
-    // remembered app. A pending event is newer and wins, and a final pending
-    // handoff checks the app it follows.
-    if (!this.#isIgnored(currentApplication)) this.#currentApplication = currentApplication
-    else this.#pendingApplications.unshift(ignoredHandoff)
-    for (
-      let entries: PendingForeground[] = this.#pendingApplications.splice(0);
-      entries.length > 0;
-      entries = this.#pendingApplications.splice(0)
-    ) {
-      const latest = entries.filter(isApplicationEntry).at(-1)
-      if (latest !== undefined) this.#currentApplication = latest
-      if (entries.at(-1) === ignoredHandoff)
-        await this.#resolveStartupHandoff('startSuspended', true)
+    this.#starting = true
+    try {
+      const configuration = await this.repository.getConfiguration()
+      this.logger.write({
+        level: 'information',
+        eventName: 'ProfileConfigurationLoaded',
+        schemaVersion: configuration.schemaVersion,
+        profileCount: configuration.profiles.length,
+        defaultProfileId: configuration.settings.defaultProfileId
+      })
+      // Native recovery while Paused reads the taskbar or ChromaShift's own window;
+      // keep the remembered app while it still has a window so Resume returns to it.
+      if (!this.#isIgnored(currentApplication)) this.#currentApplication = currentApplication
+      else if (this.#pendingApplications.length === 0) this.#pendingIgnoredHandoff = true
+      while (this.#pendingApplications.length > 0 || this.#pendingIgnoredHandoff) {
+        const latest = this.#pendingApplications.splice(0).at(-1)
+        const hadIgnoredHandoff = this.#pendingIgnoredHandoff
+        this.#pendingIgnoredHandoff = false
+        if (latest !== undefined) this.#currentApplication = latest
+        if (hadIgnoredHandoff && this.#pendingApplications.length === 0) {
+          await this.#confirmRememberedApplication('startSuspended', { ignoreIfPending: true })
+        }
+      }
+      this.#mode = { ...mode }
+      this.#currentTarget = intendedTarget === null ? null : { ...intendedTarget }
+      this.#writesSuspended = true
+      this.#enabled = true
+      this.#emitState()
+      this.logger.write({
+        level: 'information',
+        eventName: 'AutomaticActivationStartedSuspended',
+        mode: this.#mode,
+        intendedTarget: this.#currentTarget
+      })
+    } catch (error) {
+      this.#pendingApplications.length = 0
+      this.#pendingIgnoredHandoff = false
+      throw error
+    } finally {
+      this.#starting = false
     }
-    this.#mode = { ...mode }
-    this.#currentTarget = intendedTarget === null ? null : { ...intendedTarget }
-    this.#writesSuspended = true
-    this.#enabled = true
-    this.#emitState()
-    this.logger.write({
-      level: 'information',
-      eventName: 'AutomaticActivationStartedSuspended',
-      mode: this.#mode,
-      intendedTarget: this.#currentTarget
-    })
-    this.#runDeferredRecheck()
   }
 
   public handleNativeEvent(event: NativeEvent): Promise<CompletedActivationOutcome | void> {
@@ -226,8 +207,6 @@ export class AutomaticActivationController {
       return Promise.resolve()
     }
 
-    // Any newer foreground event supersedes a scheduled recheck.
-    this.#cancelRecheck()
     const ignored = this.ignoreApplication(parsed.data.application)
     if (ignored) {
       this.logger.write({
@@ -240,13 +219,13 @@ export class AutomaticActivationController {
         reason: typeof ignored === 'string' ? ignored : 'applicationPolicy'
       })
       if (this.#enabled) return this.#handleIgnoredForeground()
-      if (this.#pendingApplications.at(-1) !== ignoredHandoff)
-        this.#pendingApplications.push(ignoredHandoff)
+      this.#pendingIgnoredHandoff = true
       return Promise.resolve()
     }
 
     if (!this.#enabled) {
       this.#pendingApplications.push(parsed.data.application)
+      this.#pendingIgnoredHandoff = false
       return Promise.resolve()
     }
 
@@ -259,92 +238,18 @@ export class AutomaticActivationController {
    * application still has a window. Otherwise it resolves with no application,
    * the same way a non-ignored event would.
    */
-  async #handleIgnoredForeground(recheck = false): Promise<CompletedActivationOutcome | void> {
-    if (!this.#enabled || this.#foregroundWorkHeld || this.#currentApplication === null) return
-    const recheckGeneration = this.#recheckGeneration
-    let result: PresenceResult
+  async #handleIgnoredForeground(): Promise<CompletedActivationOutcome | void> {
+    if (!this.#enabled || this.#disposed || this.#currentApplication === null) return
+    let cleared: boolean
     try {
-      // A newer foreground event during the check keeps its application.
-      result = await this.#confirmRememberedApplication(
-        recheck ? 'recheck' : 'foreground',
-        'any',
-        recheck ? () => recheckGeneration === this.#recheckGeneration : undefined
-      )
+      cleared = await this.#confirmRememberedApplication('foreground', { failOnTransition: true })
     } catch (error) {
-      // The helper exited or a display transition began; that work resolves anew.
+      // The helper exited, a display transition began, or the controller disposed.
       if (error instanceof SupersededPresenceCheckError) return
       throw error
     }
-    // Newer foreground activity or a Preview change during the check cancels the recheck.
-    if (result === 'present' && !recheck && recheckGeneration === this.#recheckGeneration)
-      this.#scheduleRecheck()
-    if (result !== 'cleared' || !this.#enabled) return
+    if (!cleared || !this.#enabled || this.#disposed) return
     return this.#applyForegroundApplication()
-  }
-
-  /**
-   * Checks the remembered app for an ignored snapshot or buffered handoff while
-   * activation starts. Returns whether the app was cleared. With `requireLatest`,
-   * foreground work buffered during the check replaces this handoff, so its
-   * answer is dropped and the newer events drain instead. A present answer for
-   * the latest handoff gets the same follow-up as a live one.
-   */
-  async #resolveStartupHandoff(
-    origin: 'startup' | 'startSuspended',
-    requireLatest: boolean
-  ): Promise<boolean> {
-    const recheckGeneration = this.#recheckGeneration
-    const latest = (): boolean => this.#pendingApplications.length === 0
-    const result = await this.#confirmRememberedApplication(
-      origin,
-      'helper',
-      requireLatest ? latest : undefined
-    )
-    if (result === 'present' && latest() && recheckGeneration === this.#recheckGeneration)
-      this.#scheduleRecheck()
-    return result === 'cleared'
-  }
-
-  /** One follow-up check for the same ignored handoff; never repeats. */
-  #scheduleRecheck(): void {
-    this.#cancelRecheck()
-    const generation = this.#recheckGeneration
-    this.#recheckTimer = setTimeout(() => {
-      this.#recheckTimer = undefined
-      if (generation !== this.#recheckGeneration) return
-      // A slow startup must not consume the only follow-up; run it once ready.
-      if (!this.#enabled) this.#deferredRecheck = generation
-      else this.#runRecheck()
-    }, IGNORED_HANDOFF_RECHECK_MS)
-  }
-
-  /**
-   * Runs a follow-up that came due during startup, if nothing has superseded it
-   * since: any foreground event, transition, helper exit, Preview change or hold
-   * advances the recheck generation.
-   */
-  #runDeferredRecheck(): void {
-    const deferred = this.#deferredRecheck
-    this.#deferredRecheck = undefined
-    if (deferred === this.#recheckGeneration && !this.#foregroundWorkHeld) this.#runRecheck()
-  }
-
-  #runRecheck(): void {
-    void this.#handleIgnoredForeground(true).catch((error: unknown) => {
-      this.logger.write({
-        level: 'error',
-        eventName: 'AutomaticActivationEventFailed',
-        ...describeError(error)
-      })
-    })
-  }
-
-  #cancelRecheck(): void {
-    this.#deferredRecheck = undefined
-    this.#recheckGeneration += 1
-    if (this.#recheckTimer === undefined) return
-    clearTimeout(this.#recheckTimer)
-    this.#recheckTimer = undefined
   }
 
   #applyForegroundApplication(): Promise<CompletedActivationOutcome | void> {
@@ -372,7 +277,6 @@ export class AutomaticActivationController {
     if (!this.#enabled) throw new Error('Display preview is not available.')
     if (this.#systemTransitioning) throw new Error('A display transition is in progress.')
     if (this.#previewing) throw new Error('A display preview is already active.')
-    this.#cancelRecheck()
     this.#previewing = true
     await this.coordinator.waitForIdle()
     if (this.#writesSuspended || this.coordinator.restorationBlocked) {
@@ -409,7 +313,6 @@ export class AutomaticActivationController {
 
   public async cancelPreview(retainedDisplayIds: readonly string[] = []): Promise<void> {
     if (!this.#previewing) return
-    this.#cancelRecheck()
     this.#previewing = false
     this.#queuedTarget = null
     await this.coordinator.resetAfterExternalRestore(retainedDisplayIds)
@@ -422,7 +325,6 @@ export class AutomaticActivationController {
     retainedDisplayIds: readonly string[] = []
   ): Promise<void> {
     if (!this.#previewing) throw new Error('No display preview is active.')
-    this.#cancelRecheck()
     this.#mode = manualActivationMode(profileId)
     this.#previewing = false
     this.#queuedTarget = null
@@ -537,7 +439,7 @@ export class AutomaticActivationController {
       if (!this.#isIgnored(currentApplication)) this.#currentApplication = currentApplication
       // A helper exit or display transition during the check fails Resume, which
       // keeps writes suspended for a retry instead of releasing a newer hold.
-      else await this.#confirmRememberedApplication('resume', 'any')
+      else await this.#confirmRememberedApplication('resume', { failOnTransition: true })
     }
     // ChromaShiftController has validated a fresh topology before resuming.
     this.#systemTransitioning = false
@@ -547,30 +449,29 @@ export class AutomaticActivationController {
 
   /**
    * Checks that the remembered application still has a window and clears it if
-   * not. A failed check keeps it; a newer foreground event during the check, or
-   * `isCurrent` turning false, wins. Throws `SupersededPresenceCheckError` when
-   * the helper exited, or with `'any'` a display transition began, meanwhile.
+   * not. A failed check keeps it; a newer foreground event during the check wins.
+   * Throws `SupersededPresenceCheckError` if the helper exited, the controller
+   * disposed, or (when requested) a display transition began during the check.
    */
   async #confirmRememberedApplication(
     origin: RememberedApplicationCheckOrigin,
-    invalidatedBy: 'helper' | 'any',
-    isCurrent: () => boolean = () => true
-  ): Promise<PresenceResult> {
+    options: { failOnTransition?: boolean; ignoreIfPending?: boolean } = {}
+  ): Promise<boolean> {
     const remembered = this.#currentApplication
     const pid = remembered === null ? null : processId(remembered)
-    if (remembered === null || pid === null || this.isApplicationWindowPresent === undefined)
-      return 'kept'
+    if (remembered === null || pid === null || this.isApplicationWindowPresent === undefined) {
+      return false
+    }
     const helperGeneration = this.#helperGeneration
     const transitionGeneration = this.#transitionGeneration
-    const shutdownGeneration = this.#shutdownGeneration
     const assertCurrent = (): void => {
       if (
+        this.#disposed ||
         helperGeneration !== this.#helperGeneration ||
-        (invalidatedBy === 'any' &&
-          (transitionGeneration !== this.#transitionGeneration ||
-            shutdownGeneration !== this.#shutdownGeneration))
-      )
+        (options.failOnTransition === true && transitionGeneration !== this.#transitionGeneration)
+      ) {
         throw new SupersededPresenceCheckError(origin)
+      }
     }
     let present: boolean
     try {
@@ -587,11 +488,16 @@ export class AutomaticActivationController {
         origin,
         ...describeError(error)
       })
-      return 'kept'
+      return false
     }
     assertCurrent()
-    if (this.#currentApplication !== remembered || !isCurrent()) return 'kept'
-    if (present) return 'present'
+    if (
+      this.#currentApplication !== remembered ||
+      (options.ignoreIfPending === true && this.#pendingApplications.length > 0) ||
+      present
+    ) {
+      return false
+    }
     this.#currentApplication = null
     this.logger.write({
       level: 'information',
@@ -601,7 +507,7 @@ export class AutomaticActivationController {
       reason: 'noApplicationWindow',
       origin
     })
-    return 'cleared'
+    return true
   }
 
   #isIgnored(application: ForegroundApplication | null | undefined): boolean {
@@ -610,37 +516,17 @@ export class AutomaticActivationController {
     return parsed.success && Boolean(this.ignoreApplication(parsed.data))
   }
 
-  /**
-   * Called once a quit is confirmed, before shutdown drains the activation
-   * queue. Cancels a scheduled recheck, supersedes any in-flight check, starts
-   * no new one, and refuses foreground-driven activations at queue admission,
-   * so nothing writes behind the drain or after a failed restore. Work already
-   * admitted still drains. Restoration paths are not foreground-driven.
-   */
-  public holdForegroundWork(): void {
-    this.#shutdownGeneration += 1
-    this.#cancelRecheck()
-    this.#foregroundWorkHeld = true
-    this.#foregroundRefusalLogged = false
-  }
-
-  /** The user kept ChromaShift running after shutdown could not finish. */
-  public releaseForegroundWork(): void {
-    if (!this.#disposed) this.#foregroundWorkHeld = false
-  }
-
   public dispose(): void {
-    this.holdForegroundWork()
     this.#disposed = true
   }
 
   public async handleNativeServiceExit(): Promise<void> {
     this.#helperGeneration += 1
-    this.#cancelRecheck()
     this.#enabled = false
     this.#previewing = false
     this.#queuedTarget = null
     this.#pendingApplications.length = 0
+    this.#pendingIgnoredHandoff = false
     this.#currentTarget = null
     this.#writesSuspended = false
     await this.coordinator.resetAfterNativeServiceRestart()
@@ -657,7 +543,6 @@ export class AutomaticActivationController {
 
   public async beginSystemTransition(): Promise<void> {
     this.#transitionGeneration += 1
-    this.#cancelRecheck()
     this.#systemTransitioning = true
     await this.coordinator.waitForIdle()
   }
@@ -675,26 +560,6 @@ export class AutomaticActivationController {
     recovery = false,
     select?: () => void
   ): Promise<CompletedActivationOutcome> {
-    if (this.#foregroundWorkHeld && isForegroundDriven(context)) {
-      // Refused at admission: no write, no deduplication or target update.
-      if (!this.#foregroundRefusalLogged) {
-        this.#foregroundRefusalLogged = true
-        this.logger.write({
-          level: 'information',
-          eventName: 'ForegroundActivationRefused',
-          origin: context.origin,
-          reason: this.#disposed ? 'disposed' : 'quitConfirmed'
-        })
-      }
-      return {
-        status: 'skipped',
-        resolution: null,
-        failures: [],
-        deferredDisplayIds: [],
-        source: context.source,
-        origin: context.origin
-      }
-    }
     // Resolve mode in the same queue entry that validates and commits a selection.
     // Later foreground entries then observe that selection, not the preceding mode.
     const outcome = await this.coordinator.activate(this.#currentApplication, () => this.#mode, {
@@ -750,11 +615,9 @@ export interface ApplicationWindowPresencePort {
 }
 
 type RememberedApplicationCheckOrigin =
-  'foreground' | 'recheck' | 'startup' | 'startSuspended' | 'resume'
+  'foreground' | 'startup' | 'startSuspended' | 'resume'
 
-type PresenceResult = 'cleared' | 'present' | 'kept'
-
-/** A presence answer that spans a helper exit or a newer display transition. */
+/** A presence answer that spans a helper exit, disposal, or newer display transition. */
 export class SupersededPresenceCheckError extends Error {
   public constructor(origin: RememberedApplicationCheckOrigin) {
     super(
@@ -764,14 +627,6 @@ export class SupersededPresenceCheckError extends Error {
     )
     this.name = 'SupersededPresenceCheckError'
   }
-}
-
-// Foreground events, presence results, and startup or recovery-start activations.
-function isForegroundDriven(context: ActivationContext): boolean {
-  return (
-    context.source === 'automatic' &&
-    (context.origin === 'foreground' || context.origin === 'startup')
-  )
 }
 
 // Native snapshots and events carry a pid; core callers may provide only matching fields.

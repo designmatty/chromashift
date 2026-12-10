@@ -6,9 +6,6 @@ import {
 
 export interface ShutdownActivationPort {
   waitForIdle(): Promise<void>
-  /** Refuses foreground-driven activation from a confirmed quit until released. */
-  holdForegroundWork?(): void
-  releaseForegroundWork?(): void
 }
 
 export interface ShutdownNativePort {
@@ -82,8 +79,6 @@ export class ShutdownCoordinator {
       eventName: 'ApplicationExitRequested',
       source
     })
-    // Before the drain, so no foreground-driven work can be admitted behind it.
-    this.activation.holdForegroundWork?.()
 
     while (true) {
       try {
@@ -109,10 +104,7 @@ export class ShutdownCoordinator {
           ...details
         })
         const action = await showRestoreFailureGuidance(this.errors)
-        if (action !== 'retry') {
-          this.activation.releaseForegroundWork?.()
-          return false
-        }
+        if (action !== 'retry') return false
         this.#state = 'restoring'
       }
     }

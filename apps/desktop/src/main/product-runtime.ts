@@ -341,9 +341,7 @@ export class ProductRuntime {
         waitForIdle: async () => {
           await this.#previewController?.waitForIdle()
           await automaticActivation.waitForIdle()
-        },
-        holdForegroundWork: () => automaticActivation.holdForegroundWork(),
-        releaseForegroundWork: () => automaticActivation.releaseForegroundWork()
+        }
       },
       nativeClient,
       system.application,
