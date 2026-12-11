@@ -6,6 +6,60 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-10
+
+First stable release of ChromaShift for Windows 11.
+
+### Added
+
+- A skippable 7-step in-app guided tour that opens on first launch and can be
+  replayed anytime from **Settings → About**.
+- Persistence migration fixtures and real-storage tests covering every persisted
+  file shape written from `v0.1.0-preview.1` through `v0.1.0-preview.18`.
+
+### Changed
+
+- Upgraded Electron Builder to 26.18.1 and `electron-updater` to 6.8.11.
+- The `chromashift.io` download button now offers the newest stable release
+  (falling back to previews only when no stable release is available), and the
+  homepage FAQ documents NVIDIA Control Panel's **Override to reference mode**.
+
+### Fixed
+
+- Closing an application with an assigned profile and focusing ChromaShift, the
+  taskbar, Start, or Search now returns displays to the Default profile instead
+  of keeping the closed app's profile applied.
+- Foreground events are accepted even when the helper cannot read the foreground
+  process path.
+- AMD ADLX display selection now matches monitors by EDID serial first and fails
+  closed on ambiguity instead of writing to the wrong display when two share a
+  name.
+- Tray Exit no longer reports restored settings when a dead display helper still
+  owns display baselines; a failed Exit restore suspends writes and enters
+  Safety blocked until Retry confirms restoration and re-resolves the foreground
+  application.
+- Resuming from Paused or Safety blocked no longer clears a newer display or
+  power transition that starts while reading the foreground application.
+- Removing a display target from the live profile now restores that display to
+  its original settings immediately instead of waiting until exit.
+- `BASELINE_OWNERSHIP_CHANGED` during SDR capture or apply now stops remaining
+  and queued profile writes and enters Safety blocked until ownership is
+  validated and restored.
+
+### Upgrade notes from preview releases (`v0.1.0-preview.1` – `v0.1.0-preview.18`)
+
+- Existing profiles, shortcuts, window geometry, display-control intent, and
+  learned gamma limits load automatically without silent resets.
+- `profiles.json` from `preview.1`–`preview.4` (schema v2) migrates to schema
+  v3: omitted per-display color fields fill with neutral values, inactive
+  remembered `lastColorValues` entries are discarded, and gamma values outside
+  the brightness-dependent safety envelope clamp to the nearest safe bound
+  (recorded in Diagnostics).
+- `preferences.json` from `preview.1`–`preview.15` (and early v3 builds):
+  retired `profileChangeNotifications` and `notificationsEnabled` booleans are
+  ignored on load (Windows notifications were removed in `preview.16`) and
+  omitted on the next preferences save.
+
 ## [0.1.0-preview.18] - 2026-11-23
 
 ### Added
@@ -326,7 +380,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Restored the complete display baseline when a gamma write or verification is
   rejected, with a clear user-facing failure message and diagnostic color tuple.
 
-[Unreleased]: https://github.com/designmatty/chromashift/compare/v0.1.0-preview.18...HEAD
+[Unreleased]: https://github.com/designmatty/chromashift/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/designmatty/chromashift/compare/v0.1.0-preview.18...v1.0.0
 [0.1.0-preview.18]: https://github.com/designmatty/chromashift/compare/v0.1.0-preview.17...v0.1.0-preview.18
 [0.1.0-preview.17]: https://github.com/designmatty/chromashift/compare/v0.1.0-preview.16...v0.1.0-preview.17
 [0.1.0-preview.16]: https://github.com/designmatty/chromashift/compare/v0.1.0-preview.15...v0.1.0-preview.16
