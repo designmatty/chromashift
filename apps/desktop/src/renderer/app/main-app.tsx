@@ -32,6 +32,13 @@ import { AboutPanel } from '@/features/settings/about-panel'
 import { SettingsNav } from '@/features/settings/settings-nav'
 import { SettingsPanel } from '@/features/settings/settings-panel'
 import { ShortcutsPanel } from '@/features/settings/shortcuts-panel'
+import { AppTour } from '@/features/tour/app-tour'
+import {
+  APP_TOUR_STEPS,
+  hasSeenAppTour,
+  markAppTourSeen,
+  shouldAutoStartAppTour
+} from '@/features/tour/tour-steps'
 import { useProductTheme } from '@/hooks/use-product-theme'
 import { run } from '@/lib/product-result'
 import type { AppPanelView, ProductError, ProductResult, ProductState } from '@shared/product-api'
@@ -87,6 +94,16 @@ export function MainApp({ product }: { product: ProductState }): React.JSX.Eleme
     profile: ColorProfile
     accelerator: string
   } | null>(null)
+  const [tourOpen, setTourOpen] = useState(() =>
+    shouldAutoStartAppTour({
+      seen: hasSeenAppTour(),
+      view: initialAppView(product, readLastView()),
+      status: product.chromaShift.status,
+      dirty: hasUnsavedSession(product.preview),
+      hasUnsavedPreview: hasUnsavedSession(product.preview),
+      modalOpen: false
+    })
+  )
   const taskTail = useRef(Promise.resolve())
   const actionVersion = useRef(0)
   const runningVersion = useRef(0)
@@ -588,6 +605,20 @@ export function MainApp({ product }: { product: ProductState }): React.JSX.Eleme
   const pill = controlPill(product, dirty)
   const pausedOverlay =
     view === 'profiles' && shownProfile !== null && product.chromaShift.status === 'paused'
+  const tourAllowed =
+    view === 'profiles' &&
+    product.chromaShift.status === 'active' &&
+    pendingContinuation === null &&
+    pendingDisable === null &&
+    profilePendingDeletion === null
+  function closeTour(): void {
+    markAppTourSeen()
+    setTourOpen(false)
+  }
+  function startTour(): void {
+    if (view !== 'profiles') navigate('profiles')
+    setTourOpen(true)
+  }
 
   return (
     <VStack data-part="app-shell" w="full" h="full" gap="4" alignItems={'stretch'} bg={'bg.subtle'}>
@@ -688,6 +719,7 @@ export function MainApp({ product }: { product: ProductState }): React.JSX.Eleme
             onModeChange={selectMode}
             onUseProfile={(profile) => selectActivation(profile.id)}
             onOpenSettings={() => navigate('settings')}
+            onStartTour={startTour}
             onDuplicate={createProfile}
             onToggleEnabled={toggleProfileEnabled}
             onDelete={requestProfileDeletion}
@@ -808,7 +840,13 @@ export function MainApp({ product }: { product: ProductState }): React.JSX.Eleme
               {view === 'settings' && <SettingsPanel product={product} onError={setError} />}
               {view === 'shortcuts' && <ShortcutsPanel product={product} onError={setError} />}
               {view === 'diagnostics' && <DiagnosticsPanel onError={setError} />}
-              {view === 'about' && <AboutPanel version={product.version} />}
+              {view === 'about' && (
+                <AboutPanel
+                  version={product.version}
+                  onStartTour={startTour}
+                  tourDisabled={product.chromaShift.status !== 'active'}
+                />
+              )}
             </Flex>
           </Flex>
           {showPreviewBanner && shownProfile !== null && (
@@ -916,6 +954,7 @@ export function MainApp({ product }: { product: ProductState }): React.JSX.Eleme
         onCancel={() => setProfilePendingDeletion(null)}
         onConfirm={confirmProfileDeletion}
       />
+      <AppTour open={tourOpen && tourAllowed} steps={APP_TOUR_STEPS} onClose={closeTour} />
     </VStack>
   )
 }

@@ -27,7 +27,15 @@ const aboutLinks: Array<{ link: ExternalLink; label: string; url: string }> = [
   }
 ]
 
-export function AboutPanel({ version }: { version: string }): React.JSX.Element {
+export function AboutPanel({
+  version,
+  onStartTour,
+  tourDisabled = false
+}: {
+  version: string
+  onStartTour?(): void
+  tourDisabled?: boolean
+}): React.JSX.Element {
   const [lastCheck, setLastCheck] = useState<AppUpdateStatus | null>(null)
   const [busy, setBusy] = useState<'check' | 'install' | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -205,7 +213,7 @@ export function AboutPanel({ version }: { version: string }): React.JSX.Element 
         New updates download automatically when you check. Restart to update when ready. Your
         original display settings are restored before installation.
       </Text>
-      <Flex gap="4" wrap="wrap">
+      <Flex gap="4" wrap="wrap" align="center">
         {aboutLinks.map(({ link, label, url }) => (
           <Link
             key={link}
@@ -218,6 +226,18 @@ export function AboutPanel({ version }: { version: string }): React.JSX.Element 
             {label}
           </Link>
         ))}
+        {onStartTour !== undefined && (
+          <Button
+            size="xs"
+            variant="subtle"
+            borderRadius="full"
+            ml="auto"
+            disabled={tourDisabled}
+            onClick={onStartTour}
+          >
+            Take a tour
+          </Button>
+        )}
       </Flex>
     </Stack>
   )
