@@ -52,7 +52,7 @@ class FakeRuntimeNativeClient extends FakeNativeDisplayPort {
   public startFailure: Error | undefined
   public watchdogArmed = true
   public readonly potentialBaselineDisplayIds: string[] = []
-  public readonly running = true
+  public running = false
 
   private eventHandler: ((event: NativeEvent) => void) | undefined
   private readonly exitHandlers: Array<() => void> = []
@@ -81,11 +81,13 @@ class FakeRuntimeNativeClient extends FakeNativeDisplayPort {
   }
 
   public emitExit(): void {
+    this.running = false
     for (const handler of this.exitHandlers) handler()
   }
 
   public async start(): Promise<SystemInfo> {
     if (this.startFailure !== undefined) throw this.startFailure
+    this.running = true
     return {
       protocolVersion: PROTOCOL_VERSION,
       serviceVersion: '1.0-test',
@@ -133,6 +135,16 @@ class FakeRuntimeNativeClient extends FakeNativeDisplayPort {
   }
 
   public stop(): Promise<void> {
+    if (!this.running) {
+      if (this.potentialBaselineDisplayIds.length > 0) {
+        return Promise.reject(
+          new Error('DisplayService is unavailable and baseline restoration cannot be confirmed.')
+        )
+      }
+      return Promise.resolve()
+    }
+    this.potentialBaselineDisplayIds.length = 0
+    this.running = false
     return Promise.resolve()
   }
 }
@@ -152,6 +164,7 @@ async function createHarness(
     profiles?: ColorProfile[]
     foregroundApplication?: ForegroundApplication
     confirmUnsavedQuit?: ProductRuntimePorts['dialogs']['confirmUnsavedQuit']
+    confirmShutdownRetry?: ProductRuntimePorts['dialogs']['confirmShutdownRetry']
     preferences?: Partial<UserPreferences>
     displayLimits?: unknown
     profilesDocument?: unknown
@@ -164,6 +177,8 @@ async function createHarness(
   intent: () => ChromaShiftIntent
   errors: Array<{ title: string; message: string }>
   displayEvent: (event: 'displayAdded' | 'displayRemoved' | 'displayMetricsChanged') => void
+  powerEvent: (event: 'suspend' | 'resume' | 'lock-screen' | 'unlock-screen') => void
+  applicationExit: ReturnType<typeof vi.fn>
   emergencyRestore: () => void
   trayCommands: () => TrayCommands
   trayModel: () => TrayReadModel
@@ -211,6 +226,8 @@ async function createHarness(
   const errors: Array<{ title: string; message: string }> = []
   let displayEventListener: Parameters<ProductRuntimePorts['system']['onDisplayEvent']>[0] = () =>
     undefined
+  const powerListeners = new Map<string, Set<() => void>>()
+  const applicationExit = vi.fn()
   let emergencyHandler: (() => void) | undefined
   let trayCommands: TrayCommands | undefined
   let trayModel: TrayReadModel | undefined
@@ -266,13 +283,13 @@ async function createHarness(
         errors.push({ title, message })
       },
       confirmUnsavedQuit: options.confirmUnsavedQuit ?? (() => Promise.resolve('cancel')),
-      confirmShutdownRetry: () => Promise.resolve('cancel'),
+      confirmShutdownRetry: options.confirmShutdownRetry ?? (() => Promise.resolve('cancel')),
       warnShortcutsUnavailable: () => undefined,
       pickApplicationFile: () => Promise.resolve(null)
     },
     icons: { applicationIconDataUrl: () => Promise.resolve(null) },
     system: {
-      application: { exit: () => undefined },
+      application: { exit: applicationExit },
       shortcutRegistrations: {
         register: (accelerator, handler) => {
           shortcutHandlers.set(accelerator, handler)
@@ -282,7 +299,16 @@ async function createHarness(
           shortcutHandlers.delete(accelerator)
         }
       },
-      powerMonitor: { on: () => undefined, off: () => undefined },
+      powerMonitor: {
+        on: (event, listener) => {
+          const set = powerListeners.get(event) ?? new Set()
+          set.add(listener)
+          powerListeners.set(event, set)
+        },
+        off: (event, listener) => {
+          powerListeners.get(event)?.delete(listener)
+        }
+      },
       registerEmergencyRestoreShortcut: (handler) => {
         emergencyHandler = handler
         return true
@@ -338,6 +364,10 @@ async function createHarness(
     intent: () => intent,
     errors,
     displayEvent: (event) => displayEventListener(event),
+    powerEvent: (event) => {
+      for (const listener of powerListeners.get(event) ?? []) listener()
+    },
+    applicationExit,
     emergencyRestore: () => emergencyHandler!(),
     trayCommands: () => trayCommands!,
     trayModel: () => trayModel!,
@@ -3150,6 +3180,234 @@ describe('capability reads during profile switches (#102)', () => {
       h.client.emitExit()
       const afterExit = await h.runtime.productController!.getState()
       expect(afterExit.displays).toEqual([])
+    } finally {
+      h.runtime.dispose()
+    }
+  })
+})
+
+describe('1.0 display-safety regressions (#140, #139, #107, #114)', () => {
+  const systemRoot = 'C:\\Windows'
+  const game: ForegroundApplication = {
+    pid: 4200,
+    executable: 'game.exe',
+    path: 'C:\\Games\\game.exe',
+    title: 'Game',
+    monitorDeviceName: null
+  }
+  const editor: ForegroundApplication = {
+    pid: 4300,
+    executable: 'editor.exe',
+    path: 'C:\\Apps\\editor.exe',
+    title: 'Editor',
+    monitorDeviceName: null
+  }
+  const taskbar: ForegroundApplication = {
+    pid: 1000,
+    executable: 'explorer.exe',
+    path: 'C:\\Windows\\explorer.exe',
+    title: '',
+    windowClass: 'Shell_TrayWnd',
+    monitorDeviceName: null
+  }
+
+  const appProfile = (id: string, executableName: string, brightness: number): ColorProfile => ({
+    id,
+    name: id,
+    enabled: true,
+    applications: [{ executableName }],
+    displays: [{ displayId: 'display:one', color: { ...createNeutralColorSettings(), brightness } }]
+  })
+
+  it('refuses Exit and stays Safety blocked when the dead helper still owns baselines (#140)', async () => {
+    const confirmShutdownRetry = vi.fn(() => Promise.resolve('cancel' as const))
+    const h = await createHarness({}, { confirmShutdownRetry })
+    try {
+      await h.runtime.start()
+      h.client.potentialBaselineDisplayIds.push('display:one')
+      h.client.emitExit()
+
+      await vi.waitFor(() => expect(h.logger.has('NativeServiceRecoveryTerminated')).toBe(true))
+      await vi.waitFor(() => expect(h.intent().chromaShiftStatus).toBe('safetyBlocked'))
+
+      const exited = await h.runtime.shutdownCoordinator!.request('tray')
+      expect(exited).toBe(false)
+      expect(confirmShutdownRetry).toHaveBeenCalledOnce()
+      expect(h.applicationExit).not.toHaveBeenCalled()
+      expect(h.logger.has('ApplicationExitBlocked')).toBe(true)
+      expect(h.logger.has('ApplicationExiting')).toBe(false)
+      expect(h.intent().chromaShiftStatus).toBe('safetyBlocked')
+    } finally {
+      h.runtime.dispose()
+    }
+  })
+
+  it('enters Safety blocked after a failed Exit restore and re-resolves foreground on Retry (#140)', async () => {
+    vi.stubEnv('SystemRoot', systemRoot)
+    const confirmShutdownRetry = vi.fn(() => Promise.resolve('cancel' as const))
+    const h = await createHarness(
+      {},
+      {
+        profiles: [appProfile('game', 'game.exe', 65), appProfile('editor', 'editor.exe', 45)],
+        confirmShutdownRetry
+      }
+    )
+    try {
+      await h.runtime.start()
+      h.client.emitForegroundApplication(game)
+      await vi.waitFor(() =>
+        expect(h.intent().intendedTarget).toEqual({ kind: 'profile', profileId: 'game' })
+      )
+
+      const stop = h.client.stop.bind(h.client)
+      vi.spyOn(h.client, 'stop').mockRejectedValueOnce(
+        new NativeServiceError('BASELINE_RESTORE_FAILED', 'Display one failed', 'service.shutdown', 'x')
+      )
+
+      const exited = await h.runtime.shutdownCoordinator!.request('tray')
+      expect(exited).toBe(false)
+      expect(h.applicationExit).not.toHaveBeenCalled()
+      expect(h.intent().chromaShiftStatus).toBe('safetyBlocked')
+      expect(h.intent().pendingControlOperation).toBe('resume')
+
+      // While Safety blocked after choosing Keep ChromaShift running, foreground switches do not write.
+      const writesBefore = h.client.applied.length
+      h.client.emitForegroundApplication(editor)
+      await Promise.resolve()
+      expect(h.client.applied.length).toBe(writesBefore)
+
+      // Suppose the user switched to editor, then clicked Retry from ChromaShift's window.
+      h.client.foregroundApplication = taskbar
+      const callsBeforeRetry = h.client.calls.length
+      await h.runtime.productController!.controlChromaShift('retry')
+
+      const callsDuringRetry = h.client.calls.slice(callsBeforeRetry)
+      expect(callsDuringRetry[0]).toEqual({ operation: 'restoreAll' })
+      expect(h.intent().chromaShiftStatus).toBe('active')
+      expect((await h.runtime.productController!.getState()).activation.currentTarget).toEqual({
+        kind: 'profile',
+        profileId: 'editor'
+      })
+
+      // Also verify closed-app handling on Retry after a failed Exit.
+      vi.spyOn(h.client, 'stop').mockRejectedValueOnce(
+        new NativeServiceError('BASELINE_RESTORE_FAILED', 'Display one failed', 'service.shutdown', 'y')
+      )
+      await expect(h.runtime.shutdownCoordinator!.request('tray')).resolves.toBe(false)
+      h.client.windowlessPids.add(editor.pid)
+      h.client.foregroundApplication = taskbar
+      await h.runtime.productController!.controlChromaShift('retry')
+      expect((await h.runtime.productController!.getState()).activation.currentTarget).toEqual({
+        kind: 'profile',
+        profileId: 'default'
+      })
+
+      vi.mocked(h.client.stop).mockImplementation(stop)
+    } finally {
+      h.runtime.dispose()
+      vi.unstubAllEnvs()
+    }
+  })
+
+  it('keeps writes suspended when a display transition starts while Resume reads the foreground app (#139)', async () => {
+    const h = await createHarness({}, { profiles: [appProfile('game', 'game.exe', 65)] })
+    try {
+      await h.runtime.start()
+      await h.runtime.productController!.controlChromaShift('pause')
+      expect(h.intent().chromaShiftStatus).toBe('paused')
+
+      let releaseForeground!: () => void
+      let foregroundRequested = false
+      vi.spyOn(h.client, 'getForegroundApplication').mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            foregroundRequested = true
+            releaseForeground = () => resolve(game)
+          })
+      )
+      let releaseTransitionRefresh!: () => void
+      let transitionRefreshRequested = false
+      const defaultRefresh = h.client.refreshDisplayTopology.bind(h.client)
+      let refreshCount = 0
+      vi.spyOn(h.client, 'refreshDisplayTopology').mockImplementation(async () => {
+        refreshCount += 1
+        if (refreshCount === 2) {
+          transitionRefreshRequested = true
+          await new Promise<void>((resolve) => {
+            releaseTransitionRefresh = resolve
+          })
+        }
+        return defaultRefresh()
+      })
+
+      const appliesBefore = h.client.applied.length
+      const resuming = h.runtime.productController!.controlChromaShift('resume')
+      await vi.waitFor(() => expect(foregroundRequested).toBe(true))
+
+      // Start a newer display transition while Resume awaits foreground.current.
+      h.powerEvent('lock-screen')
+      h.powerEvent('unlock-screen')
+      h.displayEvent('displayMetricsChanged')
+      // Hold the second topology refresh pending while releasing Resume's foreground read.
+      await vi.waitFor(() => expect(transitionRefreshRequested).toBe(true), { timeout: 2_000 })
+      releaseForeground()
+
+      await expect(resuming).rejects.toThrow('Retry to resume')
+      expect(h.intent().chromaShiftStatus).toBe('safetyBlocked')
+      expect(h.client.applied.length).toBe(appliesBefore)
+
+      // Once the newer transition finishes validating topology, automatic retry resumes safely.
+      h.client.foregroundApplication = game
+      releaseTransitionRefresh()
+      await vi.waitFor(() => expect(h.intent().chromaShiftStatus).toBe('active'))
+      expect(h.client.applied.length).toBeGreaterThan(appliesBefore)
+    } finally {
+      h.runtime.dispose()
+    }
+  })
+
+  it('restores a display immediately when saving the live profile removes its target (#107)', async () => {
+    const h = await createHarness()
+    try {
+      await h.runtime.start()
+      expect(h.client.applied.some((entry) => entry.displayId === 'display:one')).toBe(true)
+
+      const product = h.runtime.productController!
+      const liveDefault = structuredClone((await product.getState()).configuration.profiles[0]!)
+      liveDefault.displays = []
+      const restoredBefore = h.client.restored.length
+
+      await product.saveProfile(liveDefault)
+
+      expect(h.client.restored.slice(restoredBefore)).toContain('display:one')
+      expect(h.logger.events).toContainEqual(
+        expect.objectContaining({
+          eventName: 'BaselineRestored',
+          displayId: 'display:one',
+          reason: 'profileTargetChanged'
+        })
+      )
+    } finally {
+      h.runtime.dispose()
+    }
+  })
+
+  it('enters Safety blocked when an SDR apply hits BASELINE_OWNERSHIP_CHANGED (#114)', async () => {
+    const h = await createHarness({}, { profiles: [appProfile('game', 'game.exe', 65)] })
+    try {
+      await h.runtime.start()
+      vi.spyOn(h.client, 'applyDisplaySettings').mockRejectedValueOnce(
+        new NativeServiceError(
+          'BASELINE_OWNERSHIP_CHANGED',
+          'Adapter owner changed during cleanup.',
+          'display.apply',
+          'test'
+        )
+      )
+
+      h.client.emitForegroundApplication(game)
+      await vi.waitFor(() => expect(h.intent().chromaShiftStatus).toBe('safetyBlocked'))
+      expect(h.intent().pendingControlOperation).toBe('resume')
     } finally {
       h.runtime.dispose()
     }

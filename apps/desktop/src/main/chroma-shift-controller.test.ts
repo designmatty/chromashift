@@ -914,4 +914,78 @@ describe('ChromaShiftController resume and intent', () => {
       intendedTarget: null
     })
   })
+
+  it('passes the transition generation captured before topology validation to resumeCurrent (#139)', async () => {
+    const activation = new FakeActivation()
+    let generation = 3
+    Object.defineProperty(activation, 'transitionGeneration', { get: () => generation })
+    const resumeSpy = vi.spyOn(activation, 'resumeCurrent')
+    let releaseForeground!: () => void
+    const foregroundPending = new Promise<null>((resolve) => {
+      releaseForeground = () => resolve(null)
+    })
+    const controller = new ChromaShiftController(
+      activation,
+      {
+        refreshTopology: () => Promise.resolve({ baselines: [] }),
+        getForegroundApplication: () => foregroundPending
+      },
+      { cancel: () => Promise.resolve() },
+      {
+        status: 'paused',
+        pendingOperation: null,
+        intendedMode: { kind: 'automatic' },
+        intendedTarget: { kind: 'profile', profileId: 'default' }
+      },
+      () => Promise.resolve(),
+      { write: () => undefined }
+    )
+
+    const resuming = controller.resume('manual')
+    await vi.waitFor(() => expect(activation.calls).toContain('intent:automatic'))
+    generation = 4
+    releaseForeground()
+    await resuming
+
+    expect(resumeSpy).toHaveBeenCalledWith(
+      null,
+      expect.objectContaining({ origin: 'resume', expectedTransitionGeneration: 3 })
+    )
+  })
+
+  it('enters Safety blocked on failed shutdown restore and restores pre-shutdown state on retry success (#140)', async () => {
+    const persisted: ChromaShiftPersistedState[] = []
+    const activation = new FakeActivation()
+    const markRestorationBlocked = vi.fn(() => Promise.resolve())
+    const controller = new ChromaShiftController(
+      Object.assign(activation, { markRestorationBlocked }),
+      { refreshTopology: () => Promise.resolve({ baselines: [] }) },
+      { cancel: () => Promise.resolve() },
+      {
+        status: 'active',
+        pendingOperation: null,
+        intendedMode: { kind: 'automatic' },
+        intendedTarget: { kind: 'profile', profileId: 'default' }
+      },
+      async (state) => {
+        persisted.push(state)
+      },
+      { write: () => undefined }
+    )
+
+    await controller.shutdownRestoreFailed()
+    expect(controller.chromaShiftState).toMatchObject({
+      status: 'safetyBlocked',
+      pendingOperation: 'resume'
+    })
+    expect(activation.calls).toContain('suspend')
+    expect(markRestorationBlocked).toHaveBeenCalledOnce()
+
+    await controller.shutdownRestoreSucceeded()
+    expect(controller.chromaShiftState).toMatchObject({
+      status: 'active',
+      pendingOperation: null
+    })
+    expect(persisted.at(-1)).toMatchObject({ status: 'active', pendingOperation: null })
+  })
 })

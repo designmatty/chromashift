@@ -58,7 +58,8 @@ export function hasRestoreFailure(outcome: Pick<ActivationOutcome, 'failures'>):
     (failure) =>
       failure.operation === 'restore' ||
       failure.operation === 'restoreAll' ||
-      failure.code === 'BASELINE_RESTORE_FAILED'
+      failure.code === 'BASELINE_RESTORE_FAILED' ||
+      failure.code === 'BASELINE_OWNERSHIP_CHANGED'
   )
 }
 
@@ -178,6 +179,26 @@ export class ActivationCoordinator {
         reason: 'displayTransition',
         retainedBaselineDisplayIds: [...this.#capturedDisplayIds]
       })
+    })
+  }
+
+  public resetForConfigurationChange(): Promise<void> {
+    return this.#enqueue(async () => {
+      this.#resolver.reset()
+      this.logger.write({
+        level: 'information',
+        eventName: 'ActivationStateReset',
+        reason: 'configurationChange',
+        retainedBaselineDisplayIds: [...this.#capturedDisplayIds]
+      })
+    })
+  }
+
+  /** Blocks queued profile writes until recovery confirms tracked restoration. */
+  public markRestorationBlocked(): Promise<void> {
+    return this.#enqueue(async () => {
+      this.#restorationBlocked = true
+      this.#resolver.reset()
     })
   }
 
@@ -373,7 +394,11 @@ export class ActivationCoordinator {
             deferredDisplayIds
           )
         } else {
-          failures.push(this.#failure('capture', error, target.displayId))
+          const failure = this.#failure('capture', error, target.displayId)
+          if (failure.code === 'BASELINE_OWNERSHIP_CHANGED') {
+            this.#capturedDisplayIds.add(target.displayId)
+          }
+          failures.push(failure)
         }
         continue
       }

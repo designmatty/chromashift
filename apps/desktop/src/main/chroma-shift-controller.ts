@@ -49,7 +49,9 @@ export interface ChromaShiftActivationPort {
     mode: ActivationMode
     currentTarget: ActivationTarget | null
   }
+  readonly transitionGeneration?: number
   suspendWrites(): Promise<void>
+  markRestorationBlocked?(): Promise<void>
   waitForIdle(): Promise<void>
   restoreBaseline(context?: {
     source: ActivationSource
@@ -57,7 +59,11 @@ export interface ChromaShiftActivationPort {
   }): Promise<CompletedActivationOutcome>
   resumeCurrent(
     currentApplication?: ForegroundApplication | null,
-    context?: { source: ActivationSource; origin: 'resume' }
+    context?: {
+      source: ActivationSource
+      origin: 'resume'
+      expectedTransitionGeneration?: number
+    }
   ): Promise<CompletedActivationOutcome>
   setSuspendedIntent(mode: ActivationMode, target: ActivationTarget | null): Promise<void>
   selectManualProfile(
@@ -98,6 +104,7 @@ export class ChromaShiftController {
   // resolution replaces it, including a genuine resolution to baseline.
   #realIntent: ChromaShiftIntent
   #intentGeneration = 0
+  #preShutdownState: Pick<ChromaShiftPersistedState, 'status' | 'pendingOperation'> | null = null
 
   public constructor(
     private readonly activation: ChromaShiftActivationPort,
@@ -150,10 +157,49 @@ export class ChromaShiftController {
 
   /** Preview retains ownership until its connected-display rollback is confirmed. */
   public async previewRestoreFailed(): Promise<void> {
+    this.#preShutdownState = null
     if (this.#state.status === 'active') this.#rememberActiveIntent()
     this.#state.status = 'safetyBlocked'
     this.#state.pendingOperation ??= 'previewRestore'
     await this.activation.suspendWrites()
+    await this.#persistState()
+  }
+
+  /**
+   * Unconfirmed shutdown restoration or a dead helper with owned baselines
+   * blocks subsequent writes until topology validation and restoration succeed.
+   */
+  public async shutdownRestoreFailed(options: { reversible?: boolean } = {}): Promise<void> {
+    const reversible = options.reversible !== false
+    if (this.#state.status !== 'safetyBlocked') {
+      if (reversible) {
+        this.#preShutdownState = {
+          status: this.#state.status,
+          pendingOperation: this.#state.pendingOperation
+        }
+      } else {
+        this.#preShutdownState = null
+      }
+      if (this.#state.status === 'active') this.#rememberActiveIntent()
+      this.#state.pendingOperation = this.#state.status === 'paused' ? 'pause' : 'resume'
+      this.#state.status = 'safetyBlocked'
+    } else {
+      if (!reversible) this.#preShutdownState = null
+      this.#state.pendingOperation ??= 'resume'
+    }
+    await this.activation.suspendWrites()
+    await this.activation.markRestorationBlocked?.()
+    await this.#persistState()
+  }
+
+  /** Restores pre-shutdown persisted state when a shutdown retry confirms restoration. */
+  public async shutdownRestoreSucceeded(): Promise<void> {
+    if (this.#preShutdownState === null) return
+    const previous = this.#preShutdownState
+    this.#preShutdownState = null
+    if (this.#state.status !== 'safetyBlocked') return
+    this.#state.status = previous.status
+    this.#state.pendingOperation = previous.pendingOperation
     await this.#persistState()
   }
 
@@ -406,6 +452,7 @@ export class ChromaShiftController {
     operation: () => Promise<CompletedActivationOutcome>,
     failureContext?: { source: ActivationSource; origin: ActivationOrigin }
   ): Promise<CompletedActivationOutcome> {
+    this.#preShutdownState = null
     this.#state.transitionInProgress = true
     this.#emit()
     const transition = operation()
@@ -452,18 +499,28 @@ export class ChromaShiftController {
     source: ActivationSource,
     recoverPreview = false
   ): Promise<CompletedActivationOutcome> {
+    const transitionGeneration = this.activation.transitionGeneration
     const topology = await this.topology.refreshTopology()
     if (topology.baselines.some((baseline) => baseline.ownership === 'providerChanged')) {
       this.#state.status = 'safetyBlocked'
       if (this.#state.pendingOperation !== 'previewRestore') this.#state.pendingOperation = 'resume'
       throw new Error('Display baseline ownership changed; ChromaShift remains Safety blocked.')
     }
+    if (
+      transitionGeneration !== undefined &&
+      this.activation.transitionGeneration !== transitionGeneration
+    ) {
+      throw new Error(
+        'A display transition began while Resume was validating displays. Retry to resume.'
+      )
+    }
     if (recoverPreview && !(await this.preview.retryRestoration?.())) await this.preview.cancel()
     await this.activation.setSuspendedIntent(this.#state.intendedMode, this.#state.intendedTarget)
     const currentApplication = await this.topology.getForegroundApplication?.()
     const outcome = await this.activation.resumeCurrent(currentApplication, {
       source,
-      origin: 'resume'
+      origin: 'resume',
+      expectedTransitionGeneration: transitionGeneration
     })
     const restoreFailed = outcome.status === 'failed' || outcome.status === 'partialFailure'
     this.#state.status = restoreFailed ? 'safetyBlocked' : 'active'

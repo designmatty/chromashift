@@ -142,9 +142,11 @@ immutable across profile changes, gamma transforms never compound. Per-display
 apply failures are logged and returned as partial outcomes while remaining displays
 continue. Restoration failures stop further profile writes in that transition
 and block queued activations before they execute. Explicit recovery confirms
-tracked baselines through restore-all before applying targets. Baseline restoration
-errors returned by native Apply also keep control blocked. Failed transitions
-reset deduplication so confirmed recovery can retry.
+tracked baselines through restore-all before applying targets. Baseline restoration errors and ownership changes (`BASELINE_OWNERSHIP_CHANGED`)
+returned by native Capture or Apply also keep control blocked. Failed transitions
+reset deduplication so confirmed recovery can retry. Configuration content updates
+reset deduplication while retaining baseline ownership so displays removed from
+the live profile are restored to Original settings.
 External restoration and native-service exit also reset activation state.
 
 Under HDR (#89, #122), the helper has a separate, narrow apply path. It accepts
@@ -595,13 +597,18 @@ renderers fall back to main-owned state. Before shutdown, a
 main-process dialog warns when an Edit or Temporary override has unsaved changes,
 even without a renderer. Update profile saves the complete main-owned draft
 through the existing confirm path; Discard changes continues shutdown; Cancel
-keeps the app running. Save failure also leaves the app alive. The coordinator waits for queued
-activation work and requires `service.shutdown` to restore every connected display
-before allowing Electron to exit. Explicit shutdown discards restoration records for
-displays that are no longer connected, so ordinary monitor removal neither blocks Exit
-nor surfaces an error; saved profile targets are unaffected. A genuine connected-display
-restore failure reopens the product window and presents concise retry/cancel guidance
-while technical details remain in Diagnostics.
+keeps the app running. Save failure also leaves the app alive. The coordinator suspends new activation writes, waits for queued
+activation work, and always calls `NativeClient.stop()` (including when the helper
+is down with outstanding owned baselines) so `service.shutdown` confirms restoration
+of every connected display before allowing Electron to exit. Explicit shutdown
+discards restoration records for displays that are no longer connected, so ordinary
+monitor removal neither blocks Exit nor surfaces an error; saved profile targets are
+unaffected. A genuine connected-display restore failure or unconfirmed dead-helper
+ownership enters Safety blocked, reopens the product window, and presents concise
+retry/cancel guidance while technical details remain in Diagnostics; choosing to
+keep ChromaShift running leaves writes suspended until Retry confirms restoration
+and re-resolves the foreground target, while a successful retry restores the
+pre-shutdown persisted status before exiting.
 
 Windows packages use ASAR for application code and a self-contained .NET publish
 under `resources/display-service`. Packaged resolution uses only

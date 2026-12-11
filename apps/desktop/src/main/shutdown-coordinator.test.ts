@@ -118,4 +118,64 @@ describe('ShutdownCoordinator', () => {
     expect(stop).toHaveBeenCalledTimes(2)
     expect(exit).toHaveBeenCalledOnce()
   })
+
+  it('blocks exit when the helper is not running but still owns display baselines (#140)', async () => {
+    const stop = vi.fn(() =>
+      Promise.reject(
+        new Error('DisplayService is unavailable and baseline restoration cannot be confirmed.')
+      )
+    )
+    const exit = vi.fn()
+    const shutdownRestoreFailed = vi.fn(() => Promise.resolve())
+    const suspendWrites = vi.fn(() => Promise.resolve())
+    const logger = new RecordingLogger()
+    const coordinator = new ShutdownCoordinator(
+      { suspendWrites, waitForIdle: () => Promise.resolve(), shutdownRestoreFailed },
+      { running: false, potentialBaselineDisplayIds: ['display:one'], stop },
+      { exit },
+      { show: vi.fn(), showError: () => Promise.resolve('cancel') },
+      logger
+    )
+
+    await expect(coordinator.request('tray')).resolves.toBe(false)
+    expect(stop).toHaveBeenCalledOnce()
+    expect(suspendWrites).toHaveBeenCalledOnce()
+    expect(shutdownRestoreFailed).toHaveBeenCalledOnce()
+    expect(exit).not.toHaveBeenCalled()
+    expect(coordinator.state).toBe('failed')
+    expect(logger.events).toContainEqual(
+      expect.objectContaining({
+        eventName: 'ApplicationExitBlocked',
+        reason: 'baselineRestoreFailed'
+      })
+    )
+    expect(logger.events.some((event) => event.eventName === 'ApplicationExiting')).toBe(false)
+  })
+
+  it('restores pre-shutdown status when a shutdown retry confirms restoration (#140)', async () => {
+    const stop = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('BASELINE_RESTORE_FAILED: display one'))
+      .mockResolvedValueOnce(undefined)
+    const exit = vi.fn()
+    const shutdownRestoreFailed = vi.fn(() => Promise.resolve())
+    const shutdownRestoreSucceeded = vi.fn(() => Promise.resolve())
+    const coordinator = new ShutdownCoordinator(
+      {
+        suspendWrites: () => Promise.resolve(),
+        waitForIdle: () => Promise.resolve(),
+        shutdownRestoreFailed,
+        shutdownRestoreSucceeded
+      },
+      { running: true, potentialBaselineDisplayIds: [], stop },
+      { exit },
+      { show: vi.fn(), showError: () => Promise.resolve('retry') },
+      new RecordingLogger()
+    )
+
+    await expect(coordinator.request('tray')).resolves.toBe(true)
+    expect(shutdownRestoreFailed).toHaveBeenCalledOnce()
+    expect(shutdownRestoreSucceeded).toHaveBeenCalledOnce()
+    expect(exit).toHaveBeenCalledWith(0)
+  })
 })

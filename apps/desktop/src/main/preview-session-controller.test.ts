@@ -1433,6 +1433,29 @@ describe('replacing a preview in place (#78)', () => {
     expectOriginals(native)
   })
 
+  it('enters Safety blocked recovery when an SDR preview apply returns BASELINE_OWNERSHIP_CHANGED (#114)', async () => {
+    const { native, recovery, controller, reset } = setup()
+    await controller.start(alpha, 'preview')
+    reset()
+    const apply = native.applyDisplaySettings.bind(native)
+    vi.spyOn(native, 'applyDisplaySettings').mockImplementation(async (id, settings) => {
+      if (id !== display.id) return apply(id, settings)
+      throw new NativeServiceError(
+        'BASELINE_OWNERSHIP_CHANGED',
+        'Adapter owner changed during cleanup.',
+        'display.apply',
+        'test-request'
+      )
+    })
+
+    await expect(controller.start(beta, 'preview')).rejects.toBeInstanceOf(PreviewRestoreError)
+
+    expect(controller.sessionRecoveryPending).toBe(true)
+    expect(recovery.restoreFailed).toHaveBeenCalledOnce()
+    // Stopped before touching the next target (third display).
+    expect(native.calls.filter((call) => call.displayId === third.id && call.operation === 'apply')).toEqual([])
+  })
+
   it('releases Hold to compare into A before replacing it, and rejects compares for A afterwards', async () => {
     const { native, controller } = setup()
     await controller.start(alpha, 'preview')
