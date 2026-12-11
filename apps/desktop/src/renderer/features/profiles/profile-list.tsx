@@ -189,130 +189,132 @@ export function ProfileList(props: ProfileListProps): React.JSX.Element {
       flex="none"
     >
       {modeToggle}
-      <Flex
-        as="header"
-        align="center"
-        justify={props.collapsed ? 'center' : undefined}
-        gap="2"
-        color="fg.muted"
-        flexDir={props.collapsed ? 'column' : 'row'}
-      >
-        {!props.collapsed && (
-          <>
-            <Badge aria-label={`${props.profiles.length} profiles`} rounded="full">
-              {props.profiles.length}
-            </Badge>
-            <Text as="strong" fontWeight="500" mr={'auto'}>
-              Profiles
-            </Text>
-          </>
-        )}
-        <Tooltip
-          content="New profile"
-          positioning={{ placement: props.collapsed ? 'right' : 'bottom-end' }}
+      <Flex data-part="profile-list-section" direction="column" gap="3" flex="1" minH="0">
+        <Flex
+          as="header"
+          align="center"
+          justify={props.collapsed ? 'center' : undefined}
+          gap="2"
+          color="fg.muted"
+          flexDir={props.collapsed ? 'column' : 'row'}
         >
-          {props.collapsed ? (
-            // Matches a collapsed profile row: a 40px pill holding a 30px icon circle.
-            <Button
-              data-part="new-profile-collapsed"
-              variant="plain"
-              w="full"
-              h="40px"
-              p="0"
-              rounded="full"
-              color="fg"
-              _hover={{ bg: 'bg.panel' }}
-              _dark={{ _hover: { bg: 'bg.muted' } }}
-              aria-label="New profile"
-              onClick={props.onCreate}
-            >
-              <Flex boxSize="30px" align="center" justify="center" rounded="full" bg="bg.muted">
-                <Plus size={16} />
-              </Flex>
-            </Button>
-          ) : (
-            <Button
-              variant="surface"
-              size="sm"
-              rounded={'full'}
-              height="5"
-              px={1}
-              minW="5"
-              mt={0.5}
-              gap={0.5}
-              aria-label="New profile"
-              onClick={props.onCreate}
-            >
-              New
-              <Plus />
-            </Button>
+          {!props.collapsed && (
+            <>
+              <Badge aria-label={`${props.profiles.length} profiles`} rounded="full">
+                {props.profiles.length}
+              </Badge>
+              <Text as="strong" fontWeight="500" mr={'auto'}>
+                Profiles
+              </Text>
+            </>
           )}
-        </Tooltip>
-      </Flex>
-      <Text id={reorderInstructionsId} srOnly>
-        Drag to reorder. On the reorder handle, press Space or Enter to pick up, use arrow keys to
-        move, then Space or Enter to drop. Escape cancels. Alt and arrow keys move a profile one
-        position from either button.
-      </Text>
-      <Text role="status" aria-live="polite" aria-atomic="true" srOnly>
-        {reorder.announcement}
-      </Text>
-      <DragDropProvider
-        sensors={profileReorderSensors}
-        plugins={(defaults) => [...defaults, profileReorderAccessibility]}
-        onBeforeDragStart={(event) => {
-          if (props.busy || reorder.saving) event.preventDefault()
-        }}
-        onDragStart={reorder.onDragStart}
-        onDragOver={reorder.onDragOver}
-        onDragEnd={reorder.onDragEnd}
-      >
-        <ScrollArea.Root size={'xs'} flex="1" minH="0">
-          <ScrollArea.Viewport
-            ref={reorder.viewportRef}
-            data-reordering={reorder.activeId !== null ? '' : undefined}
-            css={{
-              '--scroll-shadow-size': '4rem',
-              maskImage: 'linear-gradient(#000, #000)',
-              '&[data-overflow-y]': {
-                maskImage:
-                  'linear-gradient(#000,#000,transparent 0,#000 var(--scroll-shadow-size),#000 calc(100% - var(--scroll-shadow-size)),transparent)',
-                '&[data-at-top]': {
-                  maskImage:
-                    'linear-gradient(180deg,#000 calc(100% - var(--scroll-shadow-size)),transparent)'
-                },
-                '&[data-at-bottom]': {
-                  maskImage:
-                    'linear-gradient(0deg,#000 calc(100% - var(--scroll-shadow-size)),transparent)'
-                }
-              },
-              '&[data-reordering]': { maskImage: 'none' }
-            }}
+          <Tooltip
+            content="New profile"
+            positioning={{ placement: props.collapsed ? 'right' : 'bottom-end' }}
           >
-            <ScrollArea.Content style={{ minWidth: 0 }}>
-              <Stack data-part="profile-rows" alignContent="start" gap={3}>
-                {reorder.ids.map((id, index) => {
-                  const profile = props.profiles.find((profile) => profile.id === id)
-                  if (profile === undefined) return null
-                  return <ProfileListItem key={profile.id} {...rowProps(profile, index)} />
-                })}
-              </Stack>
-            </ScrollArea.Content>
-          </ScrollArea.Viewport>
-          <ScrollArea.Scrollbar />
-        </ScrollArea.Root>
-        <DragOverlay>
-          {(source) => {
-            const profile = props.profiles.find((profile) => profile.id === source.id)
-            if (!profile) return null
-            return (
-              <Box inert aria-hidden="true">
-                <ProfileListRow {...rowProps(profile, reorder.ids.indexOf(profile.id))} overlay />
-              </Box>
-            )
+            {props.collapsed ? (
+              // Matches a collapsed profile row: a 40px pill holding a 30px icon circle.
+              <Button
+                data-part="new-profile-collapsed"
+                variant="plain"
+                w="full"
+                h="40px"
+                p="0"
+                rounded="full"
+                color="fg"
+                _hover={{ bg: 'bg.panel' }}
+                _dark={{ _hover: { bg: 'bg.muted' } }}
+                aria-label="New profile"
+                onClick={props.onCreate}
+              >
+                <Flex boxSize="30px" align="center" justify="center" rounded="full" bg="bg.muted">
+                  <Plus size={16} />
+                </Flex>
+              </Button>
+            ) : (
+              <Button
+                variant="surface"
+                size="sm"
+                rounded={'full'}
+                height="5"
+                px={1}
+                minW="5"
+                mt={0.5}
+                gap={0.5}
+                aria-label="New profile"
+                onClick={props.onCreate}
+              >
+                New
+                <Plus />
+              </Button>
+            )}
+          </Tooltip>
+        </Flex>
+        <Text id={reorderInstructionsId} srOnly>
+          Drag to reorder. On the reorder handle, press Space or Enter to pick up, use arrow keys to
+          move, then Space or Enter to drop. Escape cancels. Alt and arrow keys move a profile one
+          position from either button.
+        </Text>
+        <Text role="status" aria-live="polite" aria-atomic="true" srOnly>
+          {reorder.announcement}
+        </Text>
+        <DragDropProvider
+          sensors={profileReorderSensors}
+          plugins={(defaults) => [...defaults, profileReorderAccessibility]}
+          onBeforeDragStart={(event) => {
+            if (props.busy || reorder.saving) event.preventDefault()
           }}
-        </DragOverlay>
-      </DragDropProvider>
+          onDragStart={reorder.onDragStart}
+          onDragOver={reorder.onDragOver}
+          onDragEnd={reorder.onDragEnd}
+        >
+          <ScrollArea.Root size={'xs'} flex="1" minH="0">
+            <ScrollArea.Viewport
+              ref={reorder.viewportRef}
+              data-reordering={reorder.activeId !== null ? '' : undefined}
+              css={{
+                '--scroll-shadow-size': '4rem',
+                maskImage: 'linear-gradient(#000, #000)',
+                '&[data-overflow-y]': {
+                  maskImage:
+                    'linear-gradient(#000,#000,transparent 0,#000 var(--scroll-shadow-size),#000 calc(100% - var(--scroll-shadow-size)),transparent)',
+                  '&[data-at-top]': {
+                    maskImage:
+                      'linear-gradient(180deg,#000 calc(100% - var(--scroll-shadow-size)),transparent)'
+                  },
+                  '&[data-at-bottom]': {
+                    maskImage:
+                      'linear-gradient(0deg,#000 calc(100% - var(--scroll-shadow-size)),transparent)'
+                  }
+                },
+                '&[data-reordering]': { maskImage: 'none' }
+              }}
+            >
+              <ScrollArea.Content style={{ minWidth: 0 }}>
+                <Stack data-part="profile-rows" alignContent="start" gap={3}>
+                  {reorder.ids.map((id, index) => {
+                    const profile = props.profiles.find((profile) => profile.id === id)
+                    if (profile === undefined) return null
+                    return <ProfileListItem key={profile.id} {...rowProps(profile, index)} />
+                  })}
+                </Stack>
+              </ScrollArea.Content>
+            </ScrollArea.Viewport>
+            <ScrollArea.Scrollbar />
+          </ScrollArea.Root>
+          <DragOverlay>
+            {(source) => {
+              const profile = props.profiles.find((profile) => profile.id === source.id)
+              if (!profile) return null
+              return (
+                <Box inert aria-hidden="true">
+                  <ProfileListRow {...rowProps(profile, reorder.ids.indexOf(profile.id))} overlay />
+                </Box>
+              )
+            }}
+          </DragOverlay>
+        </DragDropProvider>
+      </Flex>
 
       <Flex
         as="footer"

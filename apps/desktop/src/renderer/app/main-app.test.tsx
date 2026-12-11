@@ -5,6 +5,8 @@ import { MainApp } from '@/app/main-app'
 import { ProfileList } from '@/features/profiles/profile-list'
 import { SettingsNav } from '@/features/settings/settings-nav'
 import { AboutPanel } from '@/features/settings/about-panel'
+import { AppTour } from '@/features/tour/app-tour'
+import { TOUR_SEEN_STORAGE_KEY } from '@/features/tour/tour-steps'
 import { MiniPanel } from '@/features/mini-panel/mini-panel'
 import { MiniProfilePicker } from '@/features/mini-panel/mini-profile-picker'
 import { createNeutralColorSettings } from '@chromashift/core'
@@ -1728,3 +1730,24 @@ it.each(['discard', 'update'] as const)(
     )
   }
 )
+
+it('auto-starts the guided tour once, persists dismissal, and replays from About', async () => {
+  const f = setup()
+  f.render()
+  const tour = () => find<Parameters<typeof AppTour>[0]>(f.tree, AppTour)!.props
+  expect(tour().open).toBe(true)
+
+  // Dismissing persists tour-seen and hides the overlay.
+  tour().onClose()
+  await f.settle()
+  expect(tour().open).toBe(false)
+  expect(localStorage.getItem(TOUR_SEEN_STORAGE_KEY)).toBe('1')
+
+  // Navigating to About and clicking Take a tour returns to Profiles and reopens the tour.
+  f.navigation.publish('about')
+  await f.settle()
+  expect(tour().open).toBe(false)
+  find<Parameters<typeof AboutPanel>[0]>(f.tree, AboutPanel)!.props.onStartTour!()
+  await f.settle()
+  expect(tour().open).toBe(true)
+})

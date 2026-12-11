@@ -2628,14 +2628,98 @@ async function runSmoke() {
   if (!ui.productReady) throw new Error('The validated product state was unavailable.')
 
   if (compareOnly) {
+    await evaluateRenderer(`document.querySelector('[data-tour-skip]')?.click()`)
     await runCompare()
     return
   }
 
   if (capabilityLogOnly) {
+    await evaluateRenderer(`document.querySelector('[data-tour-skip]')?.click()`)
     await runCapabilityLog()
     return
   }
+
+  // Verify the first-launch guided tour: auto-open, step through all 7 steps, Done persists seen,
+  // replay from Settings -> About -> Take a tour, and Escape dismisses cleanly.
+  await waitForExpression(
+    debuggerClient,
+    `document.querySelector('[data-part="tour-bubble"] [data-tour-step]')?.textContent?.trim() === '1 of 7'`,
+    'The guided tour did not auto-start at step 1 of 7 on first launch.'
+  )
+  await waitForExpression(
+    debuggerClient,
+    `(() => {
+      const spot = document.querySelector('[data-part="tour-spotlight"]')?.getBoundingClientRect()
+      const bubble = document.querySelector('[data-part="tour-bubble"]')?.getBoundingClientRect()
+      return Boolean(spot && spot.width > 0 && spot.height > 0 && bubble && bubble.width > 0 && bubble.height > 0)
+    })()`,
+    'The guided tour spotlight or bubble did not measure on step 1.'
+  )
+  await focusNativeApp(electron.pid)
+  await captureScreenshot(debuggerClient, join(screenshotDirectory, 'tour.png'))
+  await captureNativeWindow(electron.pid, join(screenshotDirectory, 'tour-native.png'), true)
+  for (let step = 2; step <= 7; step += 1) {
+    await evaluateRenderer(`document.querySelector('[data-tour-next]')?.click()`)
+    await waitForExpression(
+      debuggerClient,
+      `document.querySelector('[data-part="tour-bubble"] [data-tour-step]')?.textContent?.trim() === '${step} of 7'`,
+      `The guided tour did not advance to step ${step} of 7.`
+    )
+    await waitForExpression(
+      debuggerClient,
+      `(() => {
+        const spot = document.querySelector('[data-part="tour-spotlight"]')?.getBoundingClientRect()
+        return Boolean(spot && spot.width > 0 && spot.height > 0)
+      })()`,
+      `The guided tour spotlight did not render on step ${step} of 7.`
+    )
+    if (step === 5 || step === 7) {
+      await delay(320)
+      await captureScreenshot(debuggerClient, join(screenshotDirectory, `tour-step${step}.png`))
+    }
+  }
+  await waitForExpression(
+    debuggerClient,
+    `document.querySelector('[data-tour-next]')?.textContent?.trim() === 'Done'`,
+    'The final guided tour step did not show Done.'
+  )
+  await evaluateRenderer(`document.querySelector('[data-tour-next]')?.click()`)
+  await waitForExpression(
+    debuggerClient,
+    `document.querySelector('[data-part="tour-bubble"]') === null && localStorage.getItem('chromashift.app-panel.tour-seen') === '1'`,
+    'Finishing the guided tour did not close it and persist seen state.'
+  )
+  await evaluateRenderer(`document.querySelector('[aria-label="Settings"]')?.click()`)
+  await waitForExpression(
+    debuggerClient,
+    `document.querySelector('[data-part="settings-nav"] [aria-label="About"]') !== null`,
+    'Settings navigation did not open for guided tour replay.'
+  )
+  await evaluateRenderer(
+    `document.querySelector('[data-part="settings-nav"] [aria-label="About"]')?.click()`
+  )
+  await waitForExpression(
+    debuggerClient,
+    `[...document.querySelectorAll('button')].some((button) => button.textContent?.trim() === 'Take a tour')`,
+    'About did not offer Take a tour.'
+  )
+  await evaluateRenderer(
+    `[...document.querySelectorAll('button')].find((button) => button.textContent?.trim() === 'Take a tour')?.click()`
+  )
+  await waitForExpression(
+    debuggerClient,
+    `document.querySelector('[data-part="tour-bubble"] [data-tour-step]')?.textContent?.trim() === '1 of 7'`,
+    'Take a tour from About did not return to Profiles and reopen the guided tour.'
+  )
+  await evaluateRenderer(
+    `window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))`
+  )
+  await waitForExpression(
+    debuggerClient,
+    `document.querySelector('[data-part="tour-bubble"]') === null`,
+    'Escape did not dismiss the guided tour.'
+  )
+  globalThis.console.log('Guided tour: auto-start, 7 steps, persistence, About replay, and Escape passed.')
 
   if (testNativeRecovery) {
     const killedProcessId = await killChildDisplayService(electron.pid)
