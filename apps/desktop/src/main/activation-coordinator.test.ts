@@ -1636,4 +1636,119 @@ describe('AutomaticActivationController', () => {
       'apply:display:two'
     ])
   })
+
+  it('stops remaining and queued writes when an SDR apply returns BASELINE_OWNERSHIP_CHANGED (#114)', async () => {
+    const native = new FakeNativeActivationPort()
+    const both = profile('both', { brightness: 62, saturation: 85 }, ['display:one', 'display:two'])
+    const repo = repository(configuration([both, gameBProfile], 'both'))
+    const coordinator = new ActivationCoordinator(repo, native, new RecordingLogger())
+    await coordinator.activate(null)
+
+    const ownershipChanged = new NativeServiceError(
+      'BASELINE_OWNERSHIP_CHANGED',
+      'The captured baseline belongs to a different display provider.',
+      'display.apply',
+      'test'
+    )
+    const apply = native.applyDisplaySettings.bind(native)
+    vi.spyOn(native, 'applyDisplaySettings').mockImplementationOnce(async () => {
+      throw ownershipChanged
+    })
+
+    // Force re-apply of both displays so display:one hits BASELINE_OWNERSHIP_CHANGED in SDR.
+    await coordinator.resetForConfigurationChange()
+    native.calls.length = 0
+    const outcome = await coordinator.activate(null)
+
+    expect(outcome.status).toBe('partialFailure')
+    expect(outcome.failures).toContainEqual(
+      expect.objectContaining({
+        operation: 'apply',
+        displayId: 'display:one',
+        code: 'BASELINE_OWNERSHIP_CHANGED'
+      })
+    )
+    expect(coordinator.restorationBlocked).toBe(true)
+    expect(coordinator.capturedDisplayIds).toContain('display:one')
+    // Must not touch display:two in the same transition.
+    expect(native.calls.filter((call) => call.displayId === 'display:two')).toEqual([])
+
+    // Queued activations stay blocked until explicit recovery confirms restoreAll.
+    const blocked = await coordinator.activate(application('GameB.exe'))
+    expect(blocked).toMatchObject({
+      status: 'failed',
+      failures: [{ operation: 'control', code: 'RESTORE_PENDING' }]
+    })
+
+    vi.mocked(native.applyDisplaySettings).mockImplementation(apply)
+    native.calls.length = 0
+    const recovered = await coordinator.activate(application('GameB.exe'), undefined, {
+      recovery: true
+    })
+    expect(recovered.status).toBe('activated')
+    expect(coordinator.restorationBlocked).toBe(false)
+    expect(native.calls[0]).toEqual({ operation: 'restoreAll' })
+  })
+
+  it('stops remaining and queued writes when capture returns BASELINE_OWNERSHIP_CHANGED (#114)', async () => {
+    const native = new FakeNativeActivationPort()
+    const both = profile('both', { brightness: 62 }, ['display:one', 'display:two'])
+    const coordinator = new ActivationCoordinator(
+      repository(configuration([both], 'both')),
+      native,
+      new RecordingLogger()
+    )
+    vi.spyOn(native, 'captureBaseline').mockRejectedValueOnce(
+      new NativeServiceError(
+        'BASELINE_OWNERSHIP_CHANGED',
+        'Adapter owner changed.',
+        'baseline.capture',
+        'test'
+      )
+    )
+
+    const outcome = await coordinator.activate(null)
+    expect(outcome.failures).toContainEqual(
+      expect.objectContaining({
+        operation: 'capture',
+        displayId: 'display:one',
+        code: 'BASELINE_OWNERSHIP_CHANGED'
+      })
+    )
+    expect(coordinator.restorationBlocked).toBe(true)
+    expect(coordinator.capturedDisplayIds).toContain('display:one')
+    expect(native.calls.filter((call) => call.displayId === 'display:two')).toEqual([])
+  })
+
+  it('restores a display removed from the live profile on configuration refresh (#107)', async () => {
+    const native = new FakeNativeActivationPort()
+    const editableDefault = structuredClone(defaultProfile)
+    editableDefault.displays = [
+      { displayId: 'display:one', color: { ...createNeutralColorSettings(), brightness: 62 } },
+      { displayId: 'display:two', color: { ...createNeutralColorSettings(), brightness: 58 } }
+    ]
+    const current = configuration([editableDefault], 'default')
+    const repo = repository(current)
+    const logger = new RecordingLogger()
+    const coordinator = new ActivationCoordinator(repo, native, logger)
+    const automatic = new AutomaticActivationController(repo, coordinator, logger)
+
+    await automatic.start(application('Browser.exe'))
+    expect(coordinator.capturedDisplayIds).toEqual(['display:one', 'display:two'])
+
+    // Remove display:one from the live Default profile and refresh without a preview hold.
+    editableDefault.displays = [
+      { displayId: 'display:two', color: { ...createNeutralColorSettings(), brightness: 54 } }
+    ]
+    await repo.save(editableDefault)
+    native.calls.length = 0
+    await automatic.refreshAfterConfigurationChange('profileContent')
+
+    expect(native.calls.map((call) => `${call.operation}:${call.displayId ?? 'all'}`)).toEqual([
+      'restore:display:one',
+      'capture:display:two',
+      'apply:display:two'
+    ])
+    expect(coordinator.capturedDisplayIds).toEqual(['display:two'])
+  })
 })

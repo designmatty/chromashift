@@ -53,6 +53,10 @@ export class AutomaticActivationController {
     return this.#enabled
   }
 
+  public get transitionGeneration(): number {
+    return this.#transitionGeneration
+  }
+
   public get state(): ActivationControllerState {
     return {
       enabled: this.#enabled,
@@ -344,8 +348,9 @@ export class AutomaticActivationController {
     if (!this.#enabled || this.#previewing || this.#systemTransitioning || this.#writesSuspended)
       return
     // Order-only changes preserve successful-target deduplication and baseline
-    // ownership. Resolving again still handles changes to matching priority.
-    if (change !== 'profileOrder') await this.coordinator.resetAfterExternalRestore()
+    // ownership. Content changes reset deduplication while preserving baseline
+    // ownership so displays dropped from the live profile are restored.
+    if (change !== 'profileOrder') await this.coordinator.resetForConfigurationChange()
     await this.#activateCurrentApplication({
       source: 'automatic',
       origin: 'configurationChange'
@@ -414,6 +419,10 @@ export class AutomaticActivationController {
     await this.coordinator.waitForIdle()
   }
 
+  public markRestorationBlocked(): Promise<void> {
+    return this.coordinator.markRestorationBlocked()
+  }
+
   public async setSuspendedIntent(
     mode: ActivationMode,
     target: ActivationTarget | null
@@ -432,6 +441,19 @@ export class AutomaticActivationController {
     currentApplication: ForegroundApplication | null | undefined,
     context: ActivationContext = { source: 'manual', origin: 'resume' }
   ): Promise<CompletedActivationOutcome> {
+    const expectedTransitionGeneration =
+      context.expectedTransitionGeneration ?? this.#transitionGeneration
+    const expectedHelperGeneration = this.#helperGeneration
+    const assertTransitionCurrent = (): void => {
+      if (
+        this.#disposed ||
+        this.#helperGeneration !== expectedHelperGeneration ||
+        this.#transitionGeneration !== expectedTransitionGeneration
+      ) {
+        throw new SupersededPresenceCheckError('resume')
+      }
+    }
+    assertTransitionCurrent()
     // Resuming from the tray reads the tray or ChromaShift's own window as the
     // foreground. Keep the remembered app, while it still has a window, instead
     // of resolving it to Default.
@@ -441,10 +463,22 @@ export class AutomaticActivationController {
       // keeps writes suspended for a retry instead of releasing a newer hold.
       else await this.#confirmRememberedApplication('resume', { failOnTransition: true })
     }
-    // ChromaShiftController has validated a fresh topology before resuming.
-    this.#systemTransitioning = false
-    this.#writesSuspended = false
-    return this.#activateCurrentApplication(context, true)
+    assertTransitionCurrent()
+    return this.#activateCurrentApplication(
+      {
+        ...context,
+        assertCurrent: () => {
+          context.assertCurrent?.()
+          assertTransitionCurrent()
+        }
+      },
+      true,
+      () => {
+        // ChromaShiftController validated a fresh topology for this generation.
+        this.#systemTransitioning = false
+        this.#writesSuspended = false
+      }
+    )
   }
 
   /**
@@ -666,6 +700,7 @@ export interface ActivationContext {
   source: ActivationSource
   origin: ActivationOrigin
   assertCurrent?: () => void
+  expectedTransitionGeneration?: number
 }
 
 export interface CompletedActivationOutcome extends ActivationOutcome {

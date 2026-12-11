@@ -133,6 +133,7 @@ export class ProductRuntime {
   #startupForegroundApplication: ForegroundApplication | null | undefined
   #trayController: TrayController | undefined
   #shutdownCoordinator: ShutdownCoordinator | undefined
+  #chromaShiftController: ChromaShiftController | undefined
   #productController: ProductController | undefined
   #previewController: PreviewSessionController | undefined
   #displayTransitionController: DisplayTransitionController | undefined
@@ -338,10 +339,17 @@ export class ProductRuntime {
 
     this.#shutdownCoordinator = new ShutdownCoordinator(
       {
+        suspendWrites: () => automaticActivation.suspendWrites(),
         waitForIdle: async () => {
           await this.#previewController?.waitForIdle()
           await automaticActivation.waitForIdle()
-        }
+        },
+        shutdownRestoreFailed: async () => {
+          await this.#chromaShiftController?.shutdownRestoreFailed()
+          await this.#trayController?.refresh()
+        },
+        shutdownRestoreSucceeded: () =>
+          this.#chromaShiftController?.shutdownRestoreSucceeded() ?? Promise.resolve()
       },
       nativeClient,
       system.application,
@@ -417,6 +425,7 @@ export class ProductRuntime {
       },
       logger
     )
+    this.#chromaShiftController = chromaShiftController
     try {
       if (gate.ready && settings.chromaShiftIntent.current().chromaShiftStatus === 'active') {
         await automaticActivation.start(this.#startupForegroundApplication ?? null)
@@ -479,6 +488,17 @@ export class ProductRuntime {
           void trayController.refresh()
         },
         terminal: () => {
+          if (gate.potentialBaselineDisplayIds.length > 0) {
+            void chromaShiftController
+              .shutdownRestoreFailed({ reversible: false })
+              .catch((error: unknown) => {
+                logger.write({
+                  level: 'error',
+                  eventName: 'ChromaShiftRecoveryStatePersistFailed',
+                  ...describeError(error)
+                })
+              })
+          }
           void trayController.refresh()
           shell.broadcastProductState()
           shell.openWindow()

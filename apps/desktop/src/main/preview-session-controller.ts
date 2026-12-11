@@ -271,7 +271,7 @@ export class PreviewSessionController {
         const key = target.displayId.toLowerCase()
         if (disconnected.has(key)) continue
         try {
-          await this.native.captureBaseline(target.displayId)
+          await this.#captureTargetBaseline(target.displayId)
           touched.set(key, target.displayId)
         } catch (error) {
           if (!this.#isDisplayDeferred(error)) throw error
@@ -565,7 +565,7 @@ export class PreviewSessionController {
       // A confirmed hold released the baseline, so this captures Original output.
       if (current === undefined || !active.touched.has(key)) {
         try {
-          await this.native.captureBaseline(target.displayId)
+          await this.#captureTargetBaseline(target.displayId)
           active.touched.set(key, target.displayId)
         } catch (error) {
           if (!this.#isDisplayDeferred(error)) throw error
@@ -792,7 +792,7 @@ export class PreviewSessionController {
       const hdrWrite = hdrWrites.get(key)
       if (hdrWrite === undefined && !this.#isTargetValidated(target, active.validated)) continue
       try {
-        await this.native.captureBaseline(target.displayId)
+        await this.#captureTargetBaseline(target.displayId)
         active.touched.set(key, target.displayId)
         active.activationHdrSafe.delete(key)
         if (!(await this.#applyOrHold(target, hdrWrite, active.touched))) active.held.add(key)
@@ -1128,6 +1128,18 @@ export class PreviewSessionController {
     }
   }
 
+  async #captureTargetBaseline(displayId: string): Promise<void> {
+    try {
+      await this.native.captureBaseline(displayId)
+    } catch (error) {
+      const details = describeError(error)
+      if (details.code === 'BASELINE_OWNERSHIP_CHANGED') {
+        throw new PreviewRestoreError([`${displayId}: ${details.message}`], [displayId])
+      }
+      throw error
+    }
+  }
+
   /** An HDR display gets its capability-filtered request; the target keeps every value. */
   async #applyTarget(target: DisplayColorTarget, hdrWrite?: DisplaySettings): Promise<void> {
     try {
@@ -1139,7 +1151,10 @@ export class PreviewSessionController {
         target.color = { ...target.color, gamma: result.applied.gamma }
     } catch (error) {
       const details = describeError(error)
-      if (details.code === 'BASELINE_RESTORE_FAILED') {
+      if (
+        details.code === 'BASELINE_RESTORE_FAILED' ||
+        details.code === 'BASELINE_OWNERSHIP_CHANGED'
+      ) {
         throw new PreviewRestoreError(
           [`${target.displayId}: ${details.message}`],
           [target.displayId]

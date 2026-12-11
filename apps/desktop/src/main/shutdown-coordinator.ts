@@ -5,11 +5,15 @@ import {
 } from '@main/restore-failure-guidance.js'
 
 export interface ShutdownActivationPort {
+  suspendWrites?(): Promise<void>
   waitForIdle(): Promise<void>
+  shutdownRestoreFailed?(): Promise<void>
+  shutdownRestoreSucceeded?(): Promise<void>
 }
 
 export interface ShutdownNativePort {
   readonly running: boolean
+  readonly potentialBaselineDisplayIds?: readonly string[]
   stop(): Promise<void>
 }
 
@@ -82,8 +86,23 @@ export class ShutdownCoordinator {
 
     while (true) {
       try {
+        await this.activation.suspendWrites?.()
         await this.activation.waitForIdle()
-        if (this.native.running) await this.native.stop()
+        await this.native.stop()
+        if ((this.native.potentialBaselineDisplayIds?.length ?? 0) > 0) {
+          throw new Error(
+            'DisplayService is unavailable and baseline restoration cannot be confirmed.'
+          )
+        }
+        try {
+          await this.activation.shutdownRestoreSucceeded?.()
+        } catch (persistError) {
+          this.logger.write({
+            level: 'error',
+            eventName: 'ChromaShiftRecoveryStatePersistFailed',
+            ...describeError(persistError)
+          })
+        }
         this.#state = 'complete'
         this.logger.write({
           level: 'information',
@@ -103,6 +122,15 @@ export class ShutdownCoordinator {
           reason: 'baselineRestoreFailed',
           ...details
         })
+        try {
+          await this.activation.shutdownRestoreFailed?.()
+        } catch (persistError) {
+          this.logger.write({
+            level: 'error',
+            eventName: 'ChromaShiftRecoveryStatePersistFailed',
+            ...describeError(persistError)
+          })
+        }
         const action = await showRestoreFailureGuidance(this.errors)
         if (action !== 'retry') return false
         this.#state = 'restoring'
