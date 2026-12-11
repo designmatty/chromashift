@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "chromaShiftStatus": "safetyBlocked",
+  "pendingControlOperation": "resume",
+  "intendedActivationMode": {
+    "kind": "manual",
+    "profileId": "fps-game"
+  },
+  "intendedTarget": {
+    "kind": "profile",
+    "profileId": "fps-game"
+  }
+}

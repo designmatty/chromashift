@@ -1,0 +1,85 @@
+{
+  "schemaVersion": 3,
+  "profiles": [
+    {
+      "id": "default",
+      "name": "Default",
+      "enabled": true,
+      "applications": [],
+      "displays": [
+        {
+          "displayId": "display:primary-edid",
+          "color": {
+            "brightness": 55,
+            "contrast": 50,
+            "gamma": 1,
+            "saturation": 60,
+            "hue": 0,
+            "colorTemperature": 50
+          }
+        }
+      ]
+    },
+    {
+      "id": "fps-game",
+      "name": "FPS Game",
+      "enabled": true,
+      "applications": [
+        {
+          "executableName": "cs2.exe",
+          "executablePath": "C:\\Program Files (x86)\\Steam\\steamapps\\common\\Counter-Strike Global Offensive\\game\\bin\\win64\\cs2.exe"
+        }
+      ],
+      "displays": [
+        {
+          "displayId": "display:primary-edid",
+          "color": {
+            "brightness": 65,
+            "contrast": 58,
+            "gamma": 1.15,
+            "saturation": 85,
+            "hue": 4,
+            "colorTemperature": 52
+          }
+        },
+        {
+          "displayId": "display:disconnected-edid",
+          "color": {
+            "brightness": 50,
+            "contrast": 62,
+            "gamma": 0.95,
+            "saturation": 70,
+            "hue": 12,
+            "colorTemperature": 48
+          }
+        }
+      ]
+    },
+    {
+      "id": "photo-edit",
+      "name": "Photo Edit",
+      "enabled": false,
+      "applications": [
+        {
+          "executableName": "lightroom.exe"
+        }
+      ],
+      "displays": [
+        {
+          "displayId": "display:secondary-edid",
+          "color": {
+            "brightness": 48,
+            "contrast": 52,
+            "gamma": 1.1,
+            "saturation": 45,
+            "hue": 0,
+            "colorTemperature": 55
+          }
+        }
+      ]
+    }
+  ],
+  "settings": {
+    "defaultProfileId": "default"
+  }
+}

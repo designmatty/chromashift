@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "displays": {
+    "display:primary-edid": {
+      "sdr": {
+        "baselineHash": "sha256:primary-baseline-hash",
+        "brightness": {
+          "50": { "min": 0.65, "max": 2.15 },
+          "85": { "min": 0.7, "max": 2.0 },
+          "100": { "max": 1.7 }
+        }
+      }
+    },
+    "display:disconnected-edid": {
+      "sdr": {
+        "baselineHash": "sha256:disconnected-baseline-hash",
+        "brightness": {
+          "50": { "min": 0.6 }
+        }
+      }
+    }
+  }
+}

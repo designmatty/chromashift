@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 3,
+  "launchAtStartup": true,
+  "launchBehavior": "app",
+  "closeBehavior": "shutdown",
+  "theme": "dark",
+  "shortcutBindings": [
+    {
+      "action": { "kind": "automatic" },
+      "accelerator": "CommandOrControl+Shift+A"
+    },
+    {
+      "action": { "kind": "toggleChromaShift" },
+      "accelerator": "CommandOrControl+Shift+P"
+    },
+    {
+      "action": { "kind": "nextProfile" },
+      "accelerator": "CommandOrControl+Shift+N"
+    },
+    {
+      "action": { "kind": "endPreview" },
+      "accelerator": "CommandOrControl+Shift+E"
+    },
+    {
+      "action": { "kind": "profile", "profileId": "fps-game" },
+      "accelerator": "CommandOrControl+Shift+1"
+    }
+  ]
+}
