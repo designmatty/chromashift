@@ -167,7 +167,7 @@ describe('Preview release persistence compatibility (#133)', () => {
         expect(loaded.shortcutBindings).toHaveLength(expectedShortcuts)
         expect(loaded.shortcutBindings).toContainEqual({
           action: { kind: 'profile', profileId: 'fps-game' },
-          accelerator: 'Ctrl+Shift+1'
+          accelerator: 'CommandOrControl+Shift+1'
         })
         expect('profileChangeNotifications' in loaded).toBe(false)
         expect('notificationsEnabled' in loaded).toBe(false)

@@ -8,15 +8,15 @@
   "shortcutBindings": [
     {
       "action": { "kind": "automatic" },
-      "accelerator": "Ctrl+Shift+A"
+      "accelerator": "CommandOrControl+Shift+A"
     },
     {
       "action": { "kind": "toggleChromaShift" },
-      "accelerator": "Ctrl+Shift+P"
+      "accelerator": "CommandOrControl+Shift+P"
     },
     {
       "action": { "kind": "profile", "profileId": "fps-game" },
-      "accelerator": "Ctrl+Shift+1"
+      "accelerator": "CommandOrControl+Shift+1"
     }
   ]
 }
