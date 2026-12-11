@@ -2639,12 +2639,12 @@ async function runSmoke() {
     return
   }
 
-  // Verify the first-launch guided tour: auto-open, step through all steps, Done persists seen,
-  // replay from sidebar footer, and Escape dismisses cleanly without blocking the rest of smoke.
+  // Verify the first-launch guided tour: auto-open, step through all 7 steps, Done persists seen,
+  // replay from Settings -> About -> Take a tour, and Escape dismisses cleanly.
   await waitForExpression(
     debuggerClient,
-    `document.querySelector('[data-part="tour-bubble"] [data-tour-step]')?.textContent?.trim() === '1 of 6'`,
-    'The guided tour did not auto-start at step 1 of 6 on first launch.'
+    `document.querySelector('[data-part="tour-bubble"] [data-tour-step]')?.textContent?.trim() === '1 of 7'`,
+    'The guided tour did not auto-start at step 1 of 7 on first launch.'
   )
   await waitForExpression(
     debuggerClient,
@@ -2658,12 +2658,12 @@ async function runSmoke() {
   await focusNativeApp(electron.pid)
   await captureScreenshot(debuggerClient, join(screenshotDirectory, 'tour.png'))
   await captureNativeWindow(electron.pid, join(screenshotDirectory, 'tour-native.png'), true)
-  for (let step = 2; step <= 6; step += 1) {
+  for (let step = 2; step <= 7; step += 1) {
     await evaluateRenderer(`document.querySelector('[data-tour-next]')?.click()`)
     await waitForExpression(
       debuggerClient,
-      `document.querySelector('[data-part="tour-bubble"] [data-tour-step]')?.textContent?.trim() === '${step} of 6'`,
-      `The guided tour did not advance to step ${step} of 6.`
+      `document.querySelector('[data-part="tour-bubble"] [data-tour-step]')?.textContent?.trim() === '${step} of 7'`,
+      `The guided tour did not advance to step ${step} of 7.`
     )
     await waitForExpression(
       debuggerClient,
@@ -2671,11 +2671,11 @@ async function runSmoke() {
         const spot = document.querySelector('[data-part="tour-spotlight"]')?.getBoundingClientRect()
         return Boolean(spot && spot.width > 0 && spot.height > 0)
       })()`,
-      `The guided tour spotlight did not render on step ${step} of 6.`
+      `The guided tour spotlight did not render on step ${step} of 7.`
     )
-    if (step === 5) {
+    if (step === 5 || step === 7) {
       await delay(320)
-      await captureScreenshot(debuggerClient, join(screenshotDirectory, 'tour-step5.png'))
+      await captureScreenshot(debuggerClient, join(screenshotDirectory, `tour-step${step}.png`))
     }
   }
   await waitForExpression(
@@ -2689,11 +2689,27 @@ async function runSmoke() {
     `document.querySelector('[data-part="tour-bubble"]') === null && localStorage.getItem('chromashift.app-panel.tour-seen') === '1'`,
     'Finishing the guided tour did not close it and persist seen state.'
   )
-  await evaluateRenderer(`document.querySelector('[aria-label="Take a tour"]')?.click()`)
+  await evaluateRenderer(`document.querySelector('[aria-label="Settings"]')?.click()`)
   await waitForExpression(
     debuggerClient,
-    `document.querySelector('[data-part="tour-bubble"] [data-tour-step]')?.textContent?.trim() === '1 of 6'`,
-    'Take a tour did not reopen the guided tour.'
+    `document.querySelector('[data-part="settings-nav"] [aria-label="About"]') !== null`,
+    'Settings navigation did not open for guided tour replay.'
+  )
+  await evaluateRenderer(
+    `document.querySelector('[data-part="settings-nav"] [aria-label="About"]')?.click()`
+  )
+  await waitForExpression(
+    debuggerClient,
+    `[...document.querySelectorAll('button')].some((button) => button.textContent?.trim() === 'Take a tour')`,
+    'About did not offer Take a tour.'
+  )
+  await evaluateRenderer(
+    `[...document.querySelectorAll('button')].find((button) => button.textContent?.trim() === 'Take a tour')?.click()`
+  )
+  await waitForExpression(
+    debuggerClient,
+    `document.querySelector('[data-part="tour-bubble"] [data-tour-step]')?.textContent?.trim() === '1 of 7'`,
+    'Take a tour from About did not return to Profiles and reopen the guided tour.'
   )
   await evaluateRenderer(
     `window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))`
@@ -2703,7 +2719,7 @@ async function runSmoke() {
     `document.querySelector('[data-part="tour-bubble"]') === null`,
     'Escape did not dismiss the guided tour.'
   )
-  globalThis.console.log('Guided tour: auto-start, 6 steps, persistence, replay, and Escape passed.')
+  globalThis.console.log('Guided tour: auto-start, 7 steps, persistence, About replay, and Escape passed.')
 
   if (testNativeRecovery) {
     const killedProcessId = await killChildDisplayService(electron.pid)

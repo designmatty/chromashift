@@ -1731,7 +1731,7 @@ it.each(['discard', 'update'] as const)(
   }
 )
 
-it('auto-starts the guided tour once, persists dismissal, and replays from Profiles or About', async () => {
+it('auto-starts the guided tour once, persists dismissal, and replays from About', async () => {
   const f = setup()
   f.render()
   const tour = () => find<Parameters<typeof AppTour>[0]>(f.tree, AppTour)!.props
@@ -1743,13 +1743,7 @@ it('auto-starts the guided tour once, persists dismissal, and replays from Profi
   expect(tour().open).toBe(false)
   expect(localStorage.getItem(TOUR_SEEN_STORAGE_KEY)).toBe('1')
 
-  // Replay from the sidebar footer opens the tour again.
-  find<Parameters<typeof ProfileList>[0]>(f.tree, ProfileList)!.props.onStartTour!()
-  await f.settle()
-  expect(tour().open).toBe(true)
-
-  // Navigating to About hides the overlay; clicking Take a tour there returns to Profiles and opens it.
-  tour().onClose()
+  // Navigating to About and clicking Take a tour returns to Profiles and reopens the tour.
   f.navigation.publish('about')
   await f.settle()
   expect(tour().open).toBe(false)

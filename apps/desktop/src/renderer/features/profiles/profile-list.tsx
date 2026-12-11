@@ -12,7 +12,6 @@ import {
   Text
 } from '@chakra-ui/react'
 import {
-  CircleHelp,
   Copy,
   Ellipsis,
   PanelLeft,
@@ -68,7 +67,6 @@ export interface ProfileListProps {
   onModeChange(mode: ActivationMode['kind']): void
   onUseProfile(profile: ColorProfile): void
   onOpenSettings(): void
-  onStartTour?(): void
   onDuplicate(profile: ColorProfile): void
   onToggleEnabled(profile: ColorProfile): void
   onDelete(profile: ColorProfile): void
@@ -329,27 +327,6 @@ export function ProfileList(props: ProfileListProps): React.JSX.Element {
         bottom={0}
       >
         <Flex align="center" direction={props.collapsed ? 'column' : 'row'} gap={3}>
-          {props.onStartTour !== undefined && (
-            <Tooltip
-              content={
-                props.controlStatus === 'active'
-                  ? 'Take a tour'
-                  : 'Resume ChromaShift to take the tour'
-              }
-              positioning={{ placement: props.collapsed ? 'right' : 'top-end' }}
-            >
-              <IconButton
-                variant="ghost"
-                size="xs"
-                ml={props.collapsed ? undefined : 'auto'}
-                aria-label="Take a tour"
-                disabled={props.controlStatus !== 'active'}
-                onClick={props.onStartTour}
-              >
-                <CircleHelp />
-              </IconButton>
-            </Tooltip>
-          )}
           <Tooltip
             content="Settings"
             positioning={{ placement: props.collapsed ? 'right' : 'top-end' }}
@@ -357,7 +334,7 @@ export function ProfileList(props: ProfileListProps): React.JSX.Element {
             <IconButton
               variant="ghost"
               size="xs"
-              ml={props.collapsed || props.onStartTour !== undefined ? undefined : 'auto'}
+              ml={props.collapsed ? undefined : 'auto'}
               aria-label="Settings"
               onClick={props.onOpenSettings}
             >

@@ -719,7 +719,6 @@ export function MainApp({ product }: { product: ProductState }): React.JSX.Eleme
             onModeChange={selectMode}
             onUseProfile={(profile) => selectActivation(profile.id)}
             onOpenSettings={() => navigate('settings')}
-            onStartTour={startTour}
             onDuplicate={createProfile}
             onToggleEnabled={toggleProfileEnabled}
             onDelete={requestProfileDeletion}

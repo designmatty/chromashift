@@ -19,23 +19,23 @@ export const APP_TOUR_STEPS: readonly AppTourStep[] = [
     side: 'bottom',
     radius: 6,
     title: 'Pause or restore anytime',
-    body: 'Click this status pill to pause ChromaShift and restore your original display settings. Press Ctrl+Alt+Win+R anytime for an emergency restore.'
+    body: 'Click here to pause ChromaShift and return your monitors to their original settings. You can also press Ctrl+Alt+Win+R anytime for an emergency restore.'
   },
   {
     id: 'mode',
     selector: '[data-part="mode-toggle"]',
     side: 'right',
     radius: 8,
-    title: 'Automatic or manual switching',
-    body: 'Automatic switches profiles when you focus a matching app and falls back to Default. Manual locks one profile on screen until you switch back.'
+    title: 'Automatic or manual mode',
+    body: 'In Automatic mode, ChromaShift switches profiles when you switch apps and falls back to the Default profile. To manually activate a profile, use its menu, the preview bar, the mini panel, or the system tray.'
   },
   {
     id: 'profiles',
     selector: '[data-part="profile-list-section"]',
     side: 'right',
     radius: 12,
-    title: 'Your color profiles',
-    body: 'Create profiles with New, drag to set matching priority, or click any profile to preview it live without changing your active mode.'
+    title: 'Profiles',
+    body: 'Click New to create a profile for a game or app, drag profiles to set matching priority, or click any profile to preview it live.'
   },
   {
     id: 'triggers',
@@ -43,7 +43,7 @@ export const APP_TOUR_STEPS: readonly AppTourStep[] = [
     side: 'bottom',
     radius: 8,
     title: 'App triggers',
-    body: 'Assign games or apps to a profile so it activates automatically whenever that window is in focus. Default covers every other app.'
+    body: 'Add games or apps to a profile so it activates automatically when that window is in focus. The Default profile applies to everything else.'
   },
   {
     id: 'controls',
@@ -51,15 +51,23 @@ export const APP_TOUR_STEPS: readonly AppTourStep[] = [
     side: 'top',
     radius: 8,
     title: 'Per-display color controls',
-    body: 'Pick a monitor here, then adjust its brightness, contrast, gamma, saturation, and hue below. Edits preview live until you update or discard them.'
+    body: 'Pick a monitor, then adjust its brightness, contrast, gamma, saturation, and hue below. Changes preview live until you save or discard them.'
   },
   {
     id: 'mini-panel',
     selector: '[data-part="panel-toggle"]',
     side: 'bottom',
     radius: 8,
-    title: 'Mini panel and settings',
-    body: 'Switch to Mini view for a compact, always-on-top panel over games, or open Settings in the bottom-left for shortcuts, displays, and theme.'
+    title: 'Mini panel',
+    body: 'Switch to Mini view for a compact, always-on-top panel you can drag over games for quick adjustments.'
+  },
+  {
+    id: 'settings',
+    selector: '[data-part="profile-list-footer"] [aria-label="Settings"]',
+    side: 'right',
+    radius: 6,
+    title: 'Settings',
+    body: 'Open Settings to configure shortcuts, check display capabilities, change the theme, or replay this tour from About.'
   }
 ]
 

@@ -75,7 +75,7 @@ describe('app tour steps and auto-start', () => {
   it('defines unique, non-empty steps targeting core UI parts', () => {
     const ids = APP_TOUR_STEPS.map((step) => step.id)
     expect(new Set(ids).size).toBe(APP_TOUR_STEPS.length)
-    expect(APP_TOUR_STEPS.length).toBe(6)
+    expect(APP_TOUR_STEPS.length).toBe(7)
     for (const step of APP_TOUR_STEPS) {
       expect(step.selector).toContain('[data-part=')
       expect(step.title.length).toBeGreaterThan(0)
